@@ -5,8 +5,8 @@ import {
   Timer, CheckSquare, CalendarDays, Users, Plus, Play, Pause,
   MoreVertical, Pencil, Trash2, ChevronUp, ChevronDown, X,
   PanelRight, Check, ChevronLeft, ChevronRight,
-  UserRound, LogOut, Globe2, Share2, Download, Sun, Moon, Contrast,
-  BarChart3, Activity, BookOpen, Coffee, Clock3, RefreshCw, MessageSquare
+  UserRound, LogOut, Globe2, Share2, Download, Sun, Moon, Image as ImageIcon,
+  BarChart3, Activity, BookOpen, Coffee, Clock3, RefreshCw, MessageSquare, Menu
 } from "lucide-react";
 import GroupsPanel from "@/components/groups/GroupsPanel";
 import LiveStudyRoom from "@/components/LiveStudyRoom";
@@ -708,7 +708,9 @@ export default function Home() {
   const [worldActivityPeriod, setWorldActivityPeriod] = useState<"today" | "yesterday">("today");
   const [menuId, setMenuId] = useState<number | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
-  const [appTheme, setAppTheme] = useState<"dark" | "light" | "amoled">("amoled");
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [appTheme, setAppTheme] = useState<"dark" | "light">("light");
+  const [backgroundEnabled, setBackgroundEnabled] = useState(false);
   const [themeReady, setThemeReady] = useState(false);
   const [profileUsername, setProfileUsername] = useState("");
   const [profileEmail, setProfileEmail] = useState("");
@@ -760,7 +762,9 @@ export default function Home() {
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem("tapasya-app-theme");
-      if (savedTheme === "light" || savedTheme === "amoled") setAppTheme(savedTheme);
+      if (savedTheme === "light" || savedTheme === "dark") setAppTheme(savedTheme);
+      const savedBackground = localStorage.getItem("tapasya-background-enabled");
+      if (savedBackground === "true") setBackgroundEnabled(true);
     } catch (error) { console.error("Could not load appearance preference:", error); }
     finally { setThemeReady(true); }
   }, []);
@@ -770,6 +774,12 @@ export default function Home() {
     try { localStorage.setItem("tapasya-app-theme", appTheme); }
     catch (error) { console.error("Could not save appearance preference:", error); }
   }, [appTheme, themeReady]);
+
+  useEffect(() => {
+    if (!themeReady) return;
+    try { localStorage.setItem("tapasya-background-enabled", String(backgroundEnabled)); }
+    catch (error) { console.error("Could not save background preference:", error); }
+  }, [backgroundEnabled, themeReady]);
 
   // Enforce authentication AND completed onboarding before the dashboard mounts.
   // A valid Google session alone is not enough: username, exam and age are required.
@@ -1894,10 +1904,49 @@ export default function Home() {
     : [];
 
 
-  if (!authReady || !subjectsLoaded) {
+    if (!authReady || !subjectsLoaded) {
+    const dark = appTheme === "dark";
+
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#080808] text-[#888888]">
-        <p className="text-sm">Loading Tapasya...</p>
+      <main
+        role="status"
+        aria-label="Loading Tapasya"
+        className="flex min-h-screen flex-col items-center justify-center gap-5"
+        style={{ backgroundColor: dark ? "#111111" : "#f5f5f4" }}
+      >
+        <p
+          className="loader-logo text-[30px] font-semibold tracking-[-0.04em]"
+          style={{ color: dark ? "#e5e5e5" : "#242424" }}
+        >
+          Tapasya<span className="text-[#FF7628]">.study</span>
+        </p>
+
+        <div
+          className="h-[3px] w-[120px] overflow-hidden rounded-full"
+          style={{ backgroundColor: dark ? "#2a2a2a" : "#FFE4D1" }}
+        >
+          <div className="loader-bar h-full w-[45%] rounded-full bg-[#FF7628]" />
+        </div>
+
+        <style>{`
+          .loader-logo { animation: loader-fade .6s ease-out both; }
+          .loader-bar { animation: loader-slide 1.2s ease-in-out infinite; }
+
+          @keyframes loader-fade {
+            from { opacity: 0; transform: translateY(8px); }
+            to   { opacity: 1; transform: translateY(0); }
+          }
+
+          @keyframes loader-slide {
+            from { transform: translateX(-100%); }
+            to   { transform: translateX(230%); }
+          }
+
+          @media (prefers-reduced-motion: reduce) {
+            .loader-logo { animation: none; }
+            .loader-bar { animation-duration: 3s; }
+          }
+        `}</style>
       </main>
     );
   }
@@ -1905,175 +1954,133 @@ export default function Home() {
   return (
     <main
       data-theme={appTheme}
-      className="tapasya-theme min-h-screen bg-[#111111] text-[#d0d0d0]"
+      data-background={backgroundEnabled ? "on" : "off"}
+      className="tapasya-theme min-h-screen bg-transparent text-[#d0d0d0]"
       onClick={() => {
         if (menuId !== null) setMenuId(null);
         if (profileMenuOpen) setProfileMenuOpen(false);
       }}
     >
-      {/* NAVIGATION */}
-      <header className="sticky top-0 z-30 flex h-[54px] items-center justify-between border-b border-[#242424] bg-[#111111] px-3">
-        <div className="flex h-full items-center gap-1 overflow-x-auto">
-          {[
-            { name: "Timer", icon: Timer },
-            { name: "To-Do", icon: CheckSquare },
-            { name: "Calendar", icon: CalendarDays },
-            { name: "Groups", icon: Users },
-            { name: "World", icon: Globe2 },
-          ].map(({ name, icon: Icon }) => (
-            <button
-              key={name}
-              onClick={() => setSelectedTab(name)}
-              className={`flex h-[34px] items-center gap-1.5 rounded-md px-3 text-[12px] font-medium ${
-                selectedTab === name
-                  ? "bg-[#292929] text-white"
-                  : "text-[#777777] hover:bg-[#1d1d1d] hover:text-white"
-              }`}
-            >
-              <Icon size={14} />
-              {name}
-            </button>
-          ))}
-
-          {/* {selectedTab !== "Groups" && (
-            <>
-              <div className="mx-2 h-5 w-px bg-[#292929]" />
-
-              <button
-                onClick={() =>
-                  selectedTab === "To-Do"
-                    ? openAddTask("")
-                    : openAddSubject()
-                }
-                className="flex h-8 w-8 items-center justify-center rounded text-[#999999] hover:bg-[#292929] hover:text-white"
-                title="Add"
-              >
-                <Plus size={17} />
-              </button>
-            </>
-          )} */}
+      <style>{`
+        .tapasya-theme { background:#111111 !important; background-image:none !important; color-scheme:dark; }
+        .tapasya-theme[data-theme="light"][data-background="off"] { background:#f5f5f4 !important; color-scheme:light; }
+        .tapasya-theme[data-background="on"] {
+          background-color:transparent !important;
+          background-image:linear-gradient(rgba(5, 10, 15, 0.40), rgba(5, 10, 15, 0.50)), url("/study-bg.jpg") !important;
+          background-size:cover !important; background-position:center !important;
+          background-repeat:no-repeat !important; background-attachment:fixed !important;
+        }
+        .tapasya-theme header { background: rgba(17,17,17,.68) !important; backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); border-bottom: 1px solid rgba(255,255,255,.08); }
+        .tapasya-theme [class~="bg-[#151515]"], .tapasya-theme [class~="bg-[#191919]"], .tapasya-theme [class~="bg-[#1a1a1a]"], .tapasya-theme [class~="bg-[#1b1b1b]"], .tapasya-theme [class~="bg-[#1c1c1c]"], .tapasya-theme [class~="bg-[#1d1d1d]"], .tapasya-theme [class~="bg-[#202020]"], .tapasya-theme [class~="bg-[#222222]"], .tapasya-theme [class~="bg-[#242424]"], .tapasya-theme [class~="bg-[#252525]"], .tapasya-theme [class~="bg-[#262626]"], .tapasya-theme [class~="bg-[#292929]"], .tapasya-theme [class~="bg-[#303030]"], .tapasya-theme [class~="bg-[#333333]"] { background-color: rgba(255,255,255,.055) !important; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+        .tapasya-theme [class*="border-[#"] { border-color: rgba(255,255,255,.11) !important; }
+        .tapasya-theme section, .tapasya-theme article { border: 1px solid rgba(255,255,255,.09); box-shadow: 0 8px 32px rgba(0,0,0,.16); }
+        .tapasya-theme button { transition: background-color .2s ease, border-color .2s ease, transform .2s ease; }
+      `}</style>
+      {/* BRAND + NAVIGATION */}
+      <header className="sticky top-0 z-30 bg-[#111111]">
+        <div className="flex h-[46px] items-center px-4 sm:px-5">
+          <span className="text-[28px] font-semibold tracking-[-0.04em] text-[#e5e5e5]">
+            Tapasya<span className="text-[#FF7628]">.study</span>
+          </span>
         </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {/* COMMUNITY */}
-          <button
-            type="button"
-            onClick={event => { event.stopPropagation(); setSelectedTab("Community"); }}
-            aria-label="Open community"
-            title="Community feedback and suggestions"
-            aria-pressed={selectedTab === "Community"}
-            className={`flex h-9 items-center gap-1.5 rounded-full border px-3 transition ${
-              selectedTab === "Community"
-                ? "border-[#FF7628]/60 bg-[#2b211b] text-[#FF9A5C]"
-                : "border-[#303030] bg-[#191919] text-[#cfcfcf] hover:border-[#FF7628]/60 hover:bg-[#242424] hover:text-white"
-            }`}
-          >
-            <MessageSquare size={14} className="text-[#FF7628]" />
-            <span className="text-[11px] font-medium">Community</span>
-          </button>
-
-          {/* PERSONAL ANALYSIS */}
-          <button
-            type="button"
-            onClick={event => { event.stopPropagation(); setSelectedTab("Analysis"); }}
-            aria-label="Open personal analysis"
-            title="Your study analysis"
-            aria-pressed={selectedTab === "Analysis"}
-            className={`flex h-9 items-center gap-1.5 rounded-full border px-3 transition ${
-              selectedTab === "Analysis"
-                ? "border-[#FF7628]/60 bg-[#2b211b] text-[#FF9A5C]"
-                : "border-[#303030] bg-[#191919] text-[#cfcfcf] hover:border-[#FF7628]/60 hover:bg-[#242424] hover:text-white"
-            }`}
-          >
-            <BarChart3 size={14} className="text-[#FF7628]" />
-            <span className="text-[11px] font-medium">Analysis</span>
-          </button>
-
-          <div className="relative shrink-0">
-            <button
-              type="button"
-              onClick={event => {
-                event.stopPropagation();
-                setProfileMenuOpen(open => !open);
-              }}
-              aria-label="Open profile menu"
-              aria-expanded={profileMenuOpen}
-              className="flex h-9 items-center gap-2 rounded-full border border-[#303030] bg-[#191919] px-2.5 text-[#cfcfcf] transition hover:border-[#505050] hover:bg-[#242424]"
-            >
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#303030] text-[#FF7628]">
-                <UserRound size={14} />
-              </span>
-              <span className="hidden max-w-[110px] truncate text-[11px] font-medium sm:block">
-                {profileUsername ? `@${profileUsername}` : "Profile"}
-              </span>
-              <ChevronDown size={13} className={`text-[#888888] transition-transform ${profileMenuOpen ? "rotate-180" : ""}`} />
-            </button>
-
-            {profileMenuOpen && (
-              <div
-                onClick={event => event.stopPropagation()}
-                className="absolute right-0 top-11 z-50 w-[250px] overflow-hidden rounded-xl border border-[#353535] bg-[#1c1c1c] shadow-[0_16px_50px_rgba(0,0,0,0.55)]"
+        <div className="flex h-[54px] items-center justify-between border-b border-[#242424] px-3">
+          <div className="flex h-full items-center gap-1 overflow-x-auto">
+            {[
+              { name: "Timer", icon: Timer },
+              { name: "To-Do", icon: CheckSquare },
+              { name: "Calendar", icon: CalendarDays },
+              { name: "Groups", icon: Users },
+              { name: "World", icon: Globe2 },
+            ].map(({ name, icon: Icon }) => (
+              <button
+                key={name}
+                onClick={() => setSelectedTab(name)}
+                className={`flex h-[34px] items-center gap-1.5 rounded-md px-3 text-[12px] font-medium ${
+                  selectedTab === name
+                    ? "tab-active bg-[#292929] text-white"
+                    : "text-[#777777] hover:bg-[#1d1d1d] hover:text-white"
+                }`}
               >
-                <div className="border-b border-[#303030] px-4 py-4">
-                  <div className="flex items-center gap-3">
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#30251f] text-[#FF7628]">
-                      <UserRound size={19} />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate text-[13px] font-semibold text-white">
-                        {profileUsername ? `@${profileUsername}` : "Your profile"}
-                      </p>
-                      <p className="mt-0.5 truncate text-[11px] text-[#888888]">
-                        {profileEmail || "Tapasya account"}
-                      </p>
+                <Icon size={14} />
+                {name}
+              </button>
+            ))}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="relative shrink-0">
+              <button type="button" onClick={event => { event.stopPropagation(); setHeaderMenuOpen(open => !open); }} aria-label="Open navigation menu" aria-expanded={headerMenuOpen} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#303030] bg-[#191919] text-[#cfcfcf] hover:bg-[#242424] hover:text-white">
+                <Menu size={19} />
+              </button>
+              {headerMenuOpen && (
+                <div onClick={event => event.stopPropagation()} className="absolute right-0 top-11 z-50 w-[230px] overflow-hidden rounded-xl border border-[#353535] bg-[#1c1c1c] p-2 shadow-[0_16px_50px_rgba(0,0,0,0.55)]]">
+                  <button type="button" onClick={() => { setSelectedTab("Community"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><MessageSquare size={16} className="text-[#FF7628"/>Community</button>
+                  <button type="button" onClick={() => { setSelectedTab("Analysis"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><BarChart3 size={16} className="text-[#FF7628"/>Analysis</button>
+                </div>
+              )}
+            </div>
+            <div className="relative shrink-0">
+              <button type="button" onClick={event => { event.stopPropagation(); setProfileMenuOpen(open => !open); }} aria-label="Open profile menu" aria-expanded={profileMenuOpen} className="flex h-9 items-center gap-2 rounded-full border border-[#303030] bg-[#191919] px-2.5 text-[#cfcfcf] transition hover:border-[#505050] hover:bg-[#242424]">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#303030] text-[#FF7628"><UserRound size={14} /></span>
+                <span className="hidden max-w-[110px] truncate text-[11px] font-medium sm:block">{profileUsername ? `@${profileUsername}` : "Profile"}</span>
+                <ChevronDown size={13} className={`text-[#888888] transition-transform ${profileMenuOpen ? "rotate-180" : ""}`} />
+              </button>
+              {profileMenuOpen && (
+                <div onClick={event => event.stopPropagation()} className="absolute right-0 top-11 z-50 w-[250px] overflow-hidden rounded-xl border border-[#353535] bg-[#1c1c1c] shadow-[0_16px_50px_rgba(0,0,0,0.55)]">
+                  <div className="border-b border-[#303030] px-4 py-4">
+                    <div className="flex items-center gap-3">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#30251f] text-[#FF7628]"><UserRound size={19} /></span>
+                      <div className="min-w-0">
+                        <p className="truncate text-[13px] font-semibold text-white">{profileUsername ? `@${profileUsername}` : "Your profile"}</p>
+                        <p className="mt-0.5 truncate text-[11px] text-[#888888]">{profileEmail || "Tapasya account"}</p>
+                      </div>
                     </div>
                   </div>
+                  <div className="px-2 py-2">
+  <button
+    type="button"
+    role="switch"
+    aria-checked={appTheme === "dark"}
+    onClick={() => {
+      if (appTheme === "dark") setBackgroundEnabled(false);
+      setAppTheme(appTheme === "dark" ? "light" : "dark");
+    }}
+    className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-[12px] text-[#d0d0d0] hover:bg-[#292929]"
+  >
+    {appTheme === "dark"
+      ? <Moon size={15} className="text-[#FF7628]" />
+      : <Sun size={15} className="text-[#FF7628]" />}
+    <span className="flex-1 text-left">Dark mode</span>
+    <span
+      className="flex h-5 w-9 items-center rounded-full p-0.5 transition-colors"
+      style={{ backgroundColor: appTheme === "dark" ? "#FF7628" : "#d4d4d4" }}
+    >
+      <span
+        className="h-4 w-4 rounded-full shadow transition-transform"
+        style={{
+          backgroundColor: "#ffffff",
+          transform: appTheme === "dark" ? "translateX(16px)" : "translateX(0)",
+        }}
+      />
+    </span>
+  </button>
+
+  {appTheme === "dark" && (
+    <button
+      type="button"
+      aria-pressed={backgroundEnabled}
+      onClick={() => setBackgroundEnabled(value => !value)}
+      className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-[12px] text-[#d0d0d0] hover:bg-[#292929]"
+    >
+      <ImageIcon size={15} className="text-[#FF7628]" />
+      <span className="flex-1 text-left">Background</span>
+      <span className="text-[#888888]">{backgroundEnabled ? "On" : "Off"}</span>
+    </button>
+  )}
+</div>
+                  <button type="button" onClick={handleLogout} disabled={loggingOut} className="flex w-full items-center gap-3 px-4 py-3 text-left text-[12px] text-[#ff7777] transition hover:bg-[#2b2020] disabled:cursor-wait disabled:opacity-60"><LogOut size={15} />{loggingOut ? "Logging out..." : "Log out"}</button>
                 </div>
-
-                {/* <button
-                  type="button"
-                  onClick={() => {
-                    setProfileMenuOpen(false);
-                    window.location.assign("/auth/setup");
-                  }}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left text-[12px] text-[#d0d0d0] transition hover:bg-[#292929]"
-                >
-                  <UserRound size={15} className="text-[#999999]" />
-                  
-                </button> */}
-
-                <div className="px-4 py-3">
-                  <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold text-[#bdbdbd]">
-                    <Sun size={14} className="text-[#FF7628]" /> Appearance
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {[
-                      { id: "dark", label: "Dark", Icon: Moon },
-                      { id: "light", label: "Light", Icon: Sun },
-                      { id: "amoled", label: "AMOLED", Icon: Contrast },
-                    ].map(({ id, label, Icon }) => (
-                      <button key={id} type="button" aria-pressed={appTheme === id}
-                        onClick={() => setAppTheme(id as "dark" | "light" | "amoled")}
-                        className={`flex flex-col items-center gap-1.5 rounded-lg border px-2 py-2 text-[10px] transition ${appTheme === id ? "border-[#FF7628] bg-[#FF7628]/10 text-[#FF9A5C]" : "border-[#383838] bg-[#222222] text-[#999999] hover:border-[#666666] hover:text-white"}`}>
-                        <Icon size={15} />{label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="mx-3 border-t border-[#303030]" />
-
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  disabled={loggingOut}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left text-[12px] text-[#ff7777] transition hover:bg-[#2b2020] disabled:cursor-wait disabled:opacity-60"
-                >
-                  <LogOut size={15} />
-                  {loggingOut ? "Logging out..." : "Log out"}
-                </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -2153,31 +2160,30 @@ export default function Home() {
             </>
           ) : (
           <>
-          <section className="relative h-[150px] bg-[#151515]">
-            {/* <span className="absolute left-4 top-3 rounded-full bg-[#292929] px-2 py-0.5 text-[11px] text-[#aaaaaa]">
-              D-?
-            </span> */}
-
-            <p className="absolute left-1/2 top-4 -translate-x-1/2 text-[13px] font-medium text-[#cccccc]">
-              {todayLabel}
-            </p>
-
-            {/* <button className="absolute right-3 top-3 text-[#aaaaaa] hover:text-white">
-              <PanelRight size={17} />
-            </button> */}
-
-            <div className="absolute left-1/2 top-[62px] -translate-x-1/2 text-center">
-              <p className="font-mono text-[38px] font-semibold tracking-tight text-[#e6e6e6] sm:text-[40px]">
-                {formatTime(dailyTotalSeconds)}
-              </p>
-            </div>
-          </section>
+          <section className="timer-glow mx-4 mt-4 rounded-xl bg-[#151515] px-5 py-8 text-center">
+  <p className="text-[14px] font-medium text-[#cccccc]">{todayLabel}</p>
+  <p className="mt-3 font-mono text-[56px] font-semibold tracking-tight text-[#e6e6e6]">
+    {formatTime(dailyTotalSeconds)}
+  </p>
+  {(() => {
+    const goal = subjects.reduce((sum, s) => sum + s.targetHours * 3600, 0);
+    const percent = goal ? Math.min(100, Math.round((dailyTotalSeconds / goal) * 100)) : 0;
+    return (
+      <div className="mx-auto mt-4 max-w-[360px]">
+        <div className="h-2 overflow-hidden rounded-full" style={{ background: "rgba(128,128,128,0.2)" }}>
+          <div className="h-full rounded-full bg-[#FF7628] transition-all" style={{ width: `${percent}%` }} />
+        </div>
+        <p className="mt-2 text-[12px] text-[#888888]">{percent}% of daily goal</p>
+      </div>
+    );
+  })()}
+</section>
 
           {subjects.map((subject, index) => {
             const active = activeSubject === subject.id;
 
             return (
-              <div key={subject.id} className="group relative flex h-[48px] items-center px-4 hover:bg-[#191919]">
+              <div key={subject.id} className="group relative mx-4 mt-3 flex h-[60px] items-center rounded-xl bg-[#151515] px-4 hover:bg-[#191919]">
                 <button
                   onClick={() => toggleSubjectTimer(subject.id)}
                   className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[#111111]"
@@ -2246,7 +2252,7 @@ export default function Home() {
 
       {/* WEEKLY TO-DO PLANNER */}
       {selectedTab === "To-Do" && (
-        <section className="w-full">
+        <section className="w-full rounded-xl bg-[#151515] px-5 py-8 text-center">
           <div className="px-3 pb-3 pt-3">
             <h1 className="text-[15px] font-semibold text-[#dddddd]">
               {selectedDate ? parseDate(selectedDate).toLocaleDateString("en-US", {
@@ -2313,7 +2319,7 @@ export default function Home() {
                       <div className="flex flex-col gap-1">
                         {dayTasks.map(task => (
                           <div key={task.id} className="group/task flex min-w-0 items-start gap-1 rounded-sm bg-[#252525] px-1 py-1">
-                            <button onClick={e => { e.stopPropagation(); toggleTask(task.id); }} className={`mt-[1px] shrink-0 ${task.completed ? "text-[#D97736]" : "text-[#777777]"}`}>
+                            <button onClick={e => { e.stopPropagation(); toggleTask(task.id); }} className={`mt-[1px] shrink-0 ${task.completed ? "text-[#FF7628]" : "text-[#777777]"}`}>
                               <Check size={10} />
                             </button>
                             <button onClick={e => { e.stopPropagation(); openEditTask(task); }} className={`min-w-0 break-words text-left text-[9px] leading-[13px] ${task.completed ? "text-[#777777] line-through" : "text-[#cccccc]"}`}>
@@ -2420,7 +2426,7 @@ export default function Home() {
                           <div className="mt-1 flex min-w-0 flex-col gap-[3px]">
                             {dayTasks.slice(0, 2).map(task => {
                               const subject = subjects.find(s => s.name === task.subject);
-                              const barColor = subject?.color ?? "#D97736";
+                              const barColor = subject?.color ?? "#FF7628";
 
                               return (
                                 <div
@@ -2580,8 +2586,8 @@ export default function Home() {
         );
 
         return (
-          <section className="mx-auto w-full max-w-[1180px] px-4 pb-12 pt-7 sm:px-6">
-            <div className="mb-7 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <section className="tapasya-world w-full px-4 pb-12 pt-7 sm:px-6">
+            {/* <div className="mb-7 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <p className="text-[10px] font-semibold uppercase tracking-[0.24em] text-[#FF7628]">TAPASYA · WORLD</p>
                 <h1 className="mt-2 text-[25px] font-semibold tracking-tight text-[#eeeeee] sm:text-[30px]">The world is studying.</h1>
@@ -2593,7 +2599,7 @@ export default function Home() {
                 <span className="h-2 w-2 animate-pulse rounded-full bg-[#36c477]" />
                 <span className="text-[10px] font-medium text-[#8fdaa9]">LIVE · refreshes automatically</span>
               </div>
-            </div>
+            </div> */}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="rounded-xl border border-[#292929] bg-[#171717] p-5">
@@ -2763,7 +2769,7 @@ export default function Home() {
             ) : analyticsError ? (
               <div className="rounded-xl border border-[#553626] bg-[#1c1713] px-5 py-10 text-center">
                 <p className="text-[13px] text-[#ffad7a]">{analyticsError}</p>
-                <button type="button" onClick={() => setAnalyticsRefresh(value => value + 1)} className="mt-4 rounded-lg bg-[#D97736] px-4 py-2 text-[11px] font-semibold text-black">Try again</button>
+                <button type="button" onClick={() => setAnalyticsRefresh(value => value + 1)} className="mt-4 rounded-lg bg-[#FF7628] px-4 py-2 text-[11px] font-semibold text-black">Try again</button>
               </div>
             ) : (
               <>
@@ -2789,7 +2795,7 @@ export default function Home() {
                       <div className="flex h-[170px] items-end gap-1.5 overflow-x-auto pb-1">
                         {dailyRows.map(row => (
                           <div key={row.key} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-2">
-                            <div className="flex h-[132px] w-full items-end justify-center"><div title={`${row.label}: ${formatCompact(row.seconds)}`} className="w-full max-w-[34px] rounded-t-md bg-[#D97736] transition-all" style={{ height: `${row.seconds ? Math.max(4, row.seconds / maxDaily * 100) : 2}%`, opacity: row.seconds ? 1 : 0.18 }} /></div>
+                            <div className="flex h-[132px] w-full items-end justify-center"><div title={`${row.label}: ${formatCompact(row.seconds)}`} className="w-full max-w-[34px] rounded-t-md bg-[#FF7628] transition-all" style={{ height: `${row.seconds ? Math.max(4, row.seconds / maxDaily * 100) : 2}%`, opacity: row.seconds ? 1 : 0.18 }} /></div>
                             <span className="text-[9px] text-[#777]">{analyticsRange === "today" ? "Today" : row.label}</span>
                           </div>
                         ))}
@@ -2802,7 +2808,7 @@ export default function Home() {
                       <div className="space-y-4">{subjectRows.map(([name, seconds], index) => (
                         <div key={name}>
                           <div className="mb-1.5 flex items-center justify-between gap-3 text-[11px]"><span className="truncate text-[#d8d8d8]">{name}</span><span className="shrink-0 font-mono text-[#aaa]">{formatCompact(seconds)}</span></div>
-                          <div className="h-1.5 overflow-hidden rounded-full bg-[#292929]"><div className="h-full rounded-full bg-[#D97736]" style={{ width: `${Math.max(1, seconds / Math.max(1, totalStudySeconds) * 100)}%`, opacity: Math.max(0.45, 1 - index * 0.08) }} /></div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-[#292929]"><div className="h-full rounded-full bg-[#FF7628]" style={{ width: `${Math.max(1, seconds / Math.max(1, totalStudySeconds) * 100)}%`, opacity: Math.max(0.45, 1 - index * 0.08) }} /></div>
                         </div>
                       ))}</div>
                     )}
@@ -2919,7 +2925,7 @@ export default function Home() {
               <button
                 onClick={handleShareCard}
                 disabled={shareBusy || !shareImage}
-                className="flex items-center justify-center gap-2 rounded bg-[#D97736] py-2.5 text-[12px] font-medium text-white hover:bg-[#c56a30] disabled:opacity-40"
+                className="flex items-center justify-center gap-2 rounded bg-[#FF7628] py-2.5 text-[12px] font-medium text-white hover:bg-[#c56a30] disabled:opacity-40"
               >
                 <Share2 size={14} /> {shareBusy ? "Sharing…" : "Share"}
               </button>
@@ -2955,7 +2961,7 @@ export default function Home() {
               onChange={e => setSubjectName(e.target.value)}
               maxLength={30}
               placeholder="Subject name"
-              className="mb-5 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#D97736]"
+              className="mb-5 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#FF7628]"
             />
 
             <label className="mb-3 block text-[11px] text-[#999999]">SUBJECT COLOR</label>
@@ -2978,13 +2984,13 @@ export default function Home() {
               step="0.5"
               value={target}
               onChange={e => setTarget(e.target.value)}
-              className="mb-6 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#D97736]"
+              className="mb-6 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#FF7628]"
             />
 
             <button
               onClick={saveSubject}
               disabled={!subjectName.trim() || !Number.isFinite(Number(target)) || Number(target) < 0 || Number(target) > 24}
-              className="w-full rounded bg-[#D97736] py-2.5 text-[12px] font-medium text-white hover:bg-[#c56a30] disabled:opacity-40"
+              className="w-full rounded bg-[#FF7628] py-2.5 text-[12px] font-medium text-white hover:bg-[#c56a30] disabled:opacity-40"
             >
               Save
             </button>
@@ -3013,14 +3019,14 @@ export default function Home() {
               onKeyDown={e => e.key === "Enter" && saveTask()}
               maxLength={100}
               placeholder="What do you need to do?"
-              className="mb-5 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#D97736]"
+              className="mb-5 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#FF7628]"
             />
 
             <label className="mb-2 block text-[11px] text-[#999999]">SUBJECT</label>
             <select
               value={taskSubject}
               onChange={e => setTaskSubject(e.target.value)}
-              className="mb-5 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#D97736]"
+              className="mb-5 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#FF7628]"
             >
               <option value="">No subject</option>
               {subjects.map(s => (
@@ -3033,13 +3039,13 @@ export default function Home() {
               type="date"
               value={taskDate}
               onChange={e => setTaskDate(e.target.value)}
-              className="mb-6 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#D97736]"
+              className="mb-6 w-full rounded border border-[#3a3a3a] bg-[#151515] px-3 py-2.5 text-[13px] text-white outline-none focus:border-[#FF7628]"
             />
 
             <button
               onClick={saveTask}
               disabled={!taskTitle.trim() || !taskDate}
-              className="w-full rounded bg-[#D97736] py-2.5 text-[12px] font-medium text-white hover:bg-[#c56a30] disabled:opacity-40"
+              className="w-full rounded bg-[#FF7628] py-2.5 text-[12px] font-medium text-white hover:bg-[#c56a30] disabled:opacity-40"
             >
               Save task
             </button>
@@ -3077,7 +3083,7 @@ export default function Home() {
 
                 return (
                   <div key={task.id} className="flex items-center gap-2 rounded bg-[#292929] p-2.5">
-                    <button onClick={() => toggleTask(task.id)} className={task.completed ? "text-[#D97736]" : "text-[#777777]"}>
+                    <button onClick={() => toggleTask(task.id)} className={task.completed ? "text-[#FF7628]" : "text-[#777777]"}>
                       <Check size={14} />
                     </button>
                     <button onClick={() => { setCalendarModal(false); openEditTask(task); }} className={`min-w-0 flex-1 truncate text-left text-[12px] ${task.completed ? "text-[#777777] line-through" : "text-[#dddddd]"}`}>
@@ -3105,49 +3111,107 @@ export default function Home() {
                 setCalendarModal(false);
                 openAddTask("", calendarSelectedDate);
               }}
-              className="flex w-full items-center justify-center gap-2 rounded bg-[#D97736] py-2.5 text-[12px] font-medium text-white hover:bg-[#c56a30]"
+              className="flex w-full items-center justify-center gap-2 rounded bg-[#FF7628] py-2.5 text-[12px] font-medium text-white hover:bg-[#c56a30]"
             >
               <Plus size={14} /> Add task
             </button>
           </div>
         </div>
       )}
-      <style jsx global>{`
-        .tapasya-theme[data-theme="light"] { background:#f5f5f4 !important; color:#242424 !important; color-scheme:light; }
+            <style jsx global>{`
+        .tapasya-theme[data-theme="light"][data-background="off"] { background:#f5f5f4 !important; color:#242424 !important; color-scheme:light; }
+        .tapasya-theme[data-theme="light"][data-background="on"] { background-color:transparent !important; color:#242424 !important; color-scheme:light; }
         .tapasya-theme[data-theme="light"] [class~="bg-[#111111]"] { background:#f5f5f4 !important; }
         .tapasya-theme[data-theme="light"] [class~="bg-[#151515]"], .tapasya-theme[data-theme="light"] [class~="bg-[#191919]"], .tapasya-theme[data-theme="light"] [class~="bg-[#1a1a1a]"], .tapasya-theme[data-theme="light"] [class~="bg-[#1b1b1b]"], .tapasya-theme[data-theme="light"] [class~="bg-[#1c1c1c]"], .tapasya-theme[data-theme="light"] [class~="bg-[#202020]"], .tapasya-theme[data-theme="light"] [class~="bg-[#222222]"], .tapasya-theme[data-theme="light"] [class~="bg-[#242424]"], .tapasya-theme[data-theme="light"] [class~="bg-[#252525]"], .tapasya-theme[data-theme="light"] [class~="bg-[#292929]"], .tapasya-theme[data-theme="light"] [class~="bg-[#303030]"], .tapasya-theme[data-theme="light"] [class~="bg-[#30251f]"], .tapasya-theme[data-theme="light"] [class~="bg-[#1c1713]"] { background:#ffffff !important; }
-        .tapasya-theme[data-theme="light"] [class~="text-white"], .tapasya-theme[data-theme="light"] [class~="text-[#e5e5e5]"], .tapasya-theme[data-theme="light"] [class~="text-[#e0e0e0]"], .tapasya-theme[data-theme="light"] [class~="text-[#dddddd]"], .tapasya-theme[data-theme="light"] [class~="text-[#d0d0d0]"], .tapasya-theme[data-theme="light"] [class~="text-[#cccccc]"], .tapasya-theme[data-theme="light"] [class~="text-[#cfcfcf]"] { color:#242424 !important; }
-        .tapasya-theme[data-theme="light"] [class~="text-[#999999]"], .tapasya-theme[data-theme="light"] [class~="text-[#888888]"], .tapasya-theme[data-theme="light"] [class~="text-[#777777]"], .tapasya-theme[data-theme="light"] [class~="text-[#666666]"], .tapasya-theme[data-theme="light"] [class~="text-[#555555]"], .tapasya-theme[data-theme="light"] [class~="text-[#5f5f5f]"] { color:#737373 !important; }
+        .tapasya-theme[data-theme="light"] [class~="text-white"], .tapasya-theme[data-theme="light"] [class~="text-[#e5e5e5]"], .tapasya-theme[data-theme="light"] [class~="text-[#e6e6e6]"], .tapasya-theme[data-theme="light"] [class~="text-[#e0e0e0]"], .tapasya-theme[data-theme="light"] [class~="text-[#dddddd]"], .tapasya-theme[data-theme="light"] [class~="text-[#d0d0d0]"], .tapasya-theme[data-theme="light"] [class~="text-[#cccccc]"], .tapasya-theme[data-theme="light"] [class~="text-[#cfcfcf]"] { color:#242424 !important; }
+        /* In light mode, ALL muted/grey text is made black for clear contrast */
+        .tapasya-theme[data-theme="light"] [class*="text-gray-"],
+        .tapasya-theme[data-theme="light"] [class*="text-slate-"],
+        .tapasya-theme[data-theme="light"] [class*="text-zinc-"],
+        .tapasya-theme[data-theme="light"] [class*="text-neutral-"],
+        .tapasya-theme[data-theme="light"] [class~="text-[#999999]"], .tapasya-theme[data-theme="light"] [class~="text-[#888888]"], .tapasya-theme[data-theme="light"] [class~="text-[#777777]"], .tapasya-theme[data-theme="light"] [class~="text-[#666666]"], .tapasya-theme[data-theme="light"] [class~="text-[#555555]"], .tapasya-theme[data-theme="light"] [class~="text-[#5f5f5f]"], .tapasya-theme[data-theme="light"] [class~="text-[#aaaaaa]"], .tapasya-theme[data-theme="light"] [class~="text-[#bbbbbb]"], .tapasya-theme[data-theme="light"] [class~="text-[#b0b0b0]"], .tapasya-theme[data-theme="light"] [class~="text-[#c0c0c0]"] { color:#000000 !important; opacity:1 !important; }
+        .tapasya-theme[data-theme="light"] svg:not([style*="color"]), .tapasya-theme[data-theme="light"] svg { opacity:1 !important; }
+        .tapasya-theme[data-theme="light"] [class*="opacity-"] { opacity:1 !important; }
         .tapasya-theme[data-theme="light"] [class*="border-[#"] { border-color:#e5e5e5 !important; }
         .tapasya-theme[data-theme="light"] input, .tapasya-theme[data-theme="light"] textarea, .tapasya-theme[data-theme="light"] select { background:#ffffff !important; color:#242424 !important; border-color:#d4d4d4 !important; }
-        .tapasya-theme[data-theme="amoled"] { background:#000000 !important; color:#d0d0d0 !important; color-scheme:dark; }
 
-        /* AMOLED: keep the page background true black, but give interactive
-           surfaces enough separation to remain visible. Do not flatten every
-           Tailwind background (that also erased orange buttons and message cards). */
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#111111]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#141414]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#151515]"] { background-color:#080808 !important; }
+        /* Light mode: dark hover ki jagah light orange */
+        .tapasya-theme[data-theme="light"] [class*="hover:bg-[#"]:not([class*="hover:bg-[#c56a30]"]):not([class*="hover:bg-[#ff8b49]"]):hover {
+          background-color:#FFE4D1 !important;
+        }
 
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#181818]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#191919]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#1b1b1b]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#1d1d1d]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#202020]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#222222]"] { background-color:#101010 !important; }
+        /* Light mode: hover pe text dark orange */
+        .tapasya-theme[data-theme="light"] [class*="hover:text-white"]:hover,
+        .tapasya-theme[data-theme="light"] [class*="hover:text-[#dddddd]"]:hover {
+          color:#C2410C !important;
+        }
+                  /* World section: side border aur shadow hatao */
+        .tapasya-theme .tapasya-world { border:0 !important; box-shadow:none !important; }
 
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#242424]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#252525]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#262626]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#292929]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#303030]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#333333]"],
-        .tapasya-theme[data-theme="amoled"] [class~="bg-[#3a3a3a]"] { background-color:#171717 !important; }
+        /* Light mode: black boxes ko light orange */
+        .tapasya-theme[data-theme="light"] [class~="bg-[#171717]"],
+        .tapasya-theme[data-theme="light"] [class~="bg-[#101010]"],
+        .tapasya-theme[data-theme="light"] [class~="bg-[#1d1d1d]"],
+        .tapasya-theme[data-theme="light"] [class~="bg-[#14231a]"],
+        .tapasya-theme[data-theme="light"] [class~="bg-[#2b211b]"] {
+          background-color:#FFE4D1 !important;
+          border-color:#FFD0AD !important;
+        }
 
-        .tapasya-theme[data-theme="amoled"] [class*="border-[#"] { border-color:#242424 !important; }
-        .tapasya-theme[data-theme="amoled"] [class~="text-[#777777]"],
-        .tapasya-theme[data-theme="amoled"] [class~="text-[#666666]"] { color:#858585 !important; }
-      `}</style>
+        /* LIVE badge ka text */
+        .tapasya-theme[data-theme="light"] [class~="text-[#8fdaa9]"] { color:#15803D !important; }
+
+        /* Halka text jo light mode mein dikh nahi raha */
+        .tapasya-theme[data-theme="light"] [class~="text-[#eeeeee]"],
+        .tapasya-theme[data-theme="light"] [class~="text-[#ddd]"],
+        .tapasya-theme[data-theme="light"] [class~="text-[#d8d8d8]"],
+        .tapasya-theme[data-theme="light"] [class~="text-[#c9c9c9]"],
+        .tapasya-theme[data-theme="light"] [class~="text-[#c8c8c8]"],
+        .tapasya-theme[data-theme="light"] [class~="text-[#c6c6c6]"],
+        .tapasya-theme[data-theme="light"] [class~="text-[#c5c5c5]"],
+        .tapasya-theme[data-theme="light"] [class~="text-[#bdbdbd]"] { color:#242424 !important; }
+      
+                .tapasya-theme[data-theme="light"] .rounded-xl[class~="bg-[#151515]"] {
+          border:1px solid #e7e5e4 !important;
+          border-radius:16px;
+          box-shadow:0 2px 10px rgba(0,0,0,.04);
+        }
+
+        .tapasya-theme[data-theme="light"] header button.tab-active {
+          background:#FFE4D1 !important;
+          color:#C2410C !important;
+        }
+                /* ===== DARK MODE: orange theme ===== */
+
+        /* Orange borders wapas */
+        .tapasya-theme[data-theme="dark"] [class~="border-[#FF7628]"] {
+          border-color:#FF7628 !important;
+        }
+
+        /* Active tab */
+        .tapasya-theme[data-theme="dark"] header button.tab-active {
+          background-color:rgba(255,118,40,0.16) !important;
+          color:#FF9A5C !important;
+          box-shadow:inset 0 0 0 1px rgba(255,118,40,0.35);
+        }
+
+        /* Hover pe halka orange */
+        .tapasya-theme[data-theme="dark"] [class*="hover:bg-[#"]:not([class*="hover:bg-[#ff8b49]"]):hover {
+          background-color:rgba(255,118,40,0.12) !important;
+        }
+
+        /* Timer card glow */
+        .tapasya-theme[data-theme="dark"] section.timer-glow {
+          background:radial-gradient(ellipse at center, rgba(255,118,40,0.22) 0%, rgba(255,118,40,0.07) 45%, rgba(255,255,255,0.04) 75%) !important;
+          border-color:rgba(255,118,40,0.35) !important;
+          box-shadow:0 0 45px rgba(255,118,40,0.16) !important;
+        }
+
+        /* Cards pe hover karne par orange border */
+        .tapasya-theme[data-theme="dark"] .rounded-xl[class~="bg-[#151515]"]:not(.timer-glow):hover,
+        .tapasya-theme[data-theme="dark"] .rounded-xl[class~="bg-[#171717]"]:hover {
+          border-color:rgba(255,118,40,0.45) !important;
+        }`}</style>
     </main>
   );
 }

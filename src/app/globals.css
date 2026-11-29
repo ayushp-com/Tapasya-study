@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #0a0a0a;
+  --foreground: #ededed;
 }
 
 @theme inline {
@@ -12,15 +12,68 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html,
+body {
+  min-height: 100%;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
+  background-color: #0a0a0a;
+  color: #ededed;
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* DARK MODE */
+html.dark body {
+  background-color: #0a0a0a;
+  color: #ededed;
+  background-image:
+    linear-gradient(
+      rgba(5, 10, 15, 0.45),
+      rgba(5, 10, 15, 0.55)
+    ),
+    url("/study-bg.jpg");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+
+/* LIGHT MODE */
+html.light body {
+  background-color: #f5f5f5 !important;
+  background-image: none !important;
+  color: #171717 !important;
+}
+
+/* LIGHT MODE TEXT VISIBILITY */
+html.light body * {
+  color: inherit;
+}
+
+/* MUTED TEXT */
+html.light .text-gray-400,
+html.light .text-gray-500,
+html.light .text-gray-600,
+html.light .text-gray-300 {
+  color: #525252 !important;
+}
+
+/* TIMER */
+html.light .timer-display,
+html.light .timer-text,
+html.light .timer,
+html.light [class*="timer"] {
+  color: #f97316 !important;
+}
+
+/* NAVIGATION */
+html.light nav,
+html.light header {
+  color: #171717 !important;
+}
+
+/* BORDERS */
+html.light [class*="border-gray"] {
+  border-color: #e5e5e5 !important;
 }
