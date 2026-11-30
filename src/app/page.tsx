@@ -2020,32 +2020,13 @@ export default function Home() {
                   </div>
                   <div className="px-2 py-2">
   <button
-    type="button"
-    role="switch"
-    aria-checked={appTheme === "dark"}
-    onClick={() => {
-      if (appTheme === "dark") setBackgroundEnabled(false);
-      setAppTheme(appTheme === "dark" ? "light" : "dark");
-    }}
-    className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-[12px] text-[#d0d0d0] hover:bg-[#292929]"
-  >
-    {appTheme === "dark"
-      ? <Moon size={15} className="text-[#FF7628]" />
-      : <Sun size={15} className="text-[#FF7628]" />}
-    <span className="flex-1 text-left">Dark mode</span>
-    <span
-      className="flex h-5 w-9 items-center rounded-full p-0.5 transition-colors"
-      style={{ backgroundColor: appTheme === "dark" ? "#FF7628" : "#d4d4d4" }}
-    >
-      <span
-        className="h-4 w-4 rounded-full shadow transition-transform"
-        style={{
-          backgroundColor: "#ffffff",
-          transform: appTheme === "dark" ? "translateX(16px)" : "translateX(0)",
-        }}
-      />
-    </span>
-  </button>
+  type="button"
+  onClick={() => { setProfileMenuOpen(false); window.location.assign("/profile/edit"); }}
+  className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-[12px] text-[#d0d0d0] hover:bg-[#292929]"
+>
+  <Pencil size={15} className="text-[#FF7628]" />
+  <span className="flex-1 text-left">Edit profile</span>
+</button>
 
   {appTheme === "dark" && (
     <button

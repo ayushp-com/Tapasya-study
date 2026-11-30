@@ -36,19 +36,35 @@ const short = (total: number) => {
 
 const percentOf = (done: number, goal: number) => (goal ? Math.min(100, Math.floor((done / goal) * 100)) : 0);
 
-const tint = (color: string) => ({ "--c": color }) as CSSProperties;
+const tint = (color: string, percent?: number) =>
+  ({ "--c": color, ...(percent !== undefined ? { "--p": percent } : {}) }) as CSSProperties;
 
-function Dial({ percent, children }: { percent: number; children: ReactNode }) {
-  const length = 2 * Math.PI * 108;
+const greeting = () => {
+  const h = new Date().getHours();
+  return h < 5 ? "Burning the midnight oil" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : h < 21 ? "Good evening" : "Late night focus";
+};
 
+const R = 108;
+const LENGTH = 2 * Math.PI * R;
+
+function Dial({ percent, live, children }: { percent: number; live?: boolean; children: ReactNode }) {
   return (
-    <div className="tm-dial">
+    <div className={`tm-dial ${live ? "is-live" : ""}`}>
+      <span className="tm-dial-glow" aria-hidden="true" />
       <svg viewBox="0 0 240 240" aria-hidden="true">
-        <circle cx="120" cy="120" r="108" className="tm-track" />
+        <defs>
+          <linearGradient id="tm-grad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" style={{ stopColor: "var(--c-soft, var(--c, var(--accent)))" }} />
+            <stop offset="100%" style={{ stopColor: "var(--c, var(--accent))" }} />
+          </linearGradient>
+        </defs>
+        {/* 60 minute ticks */}
+        <circle cx="120" cy="120" r="119" className="tm-ticks" strokeDasharray={`1.2 ${(2 * Math.PI * 119) / 60 - 1.2}`} />
+        <circle cx="120" cy="120" r={R} className="tm-track" />
         <circle
-          cx="120" cy="120" r="108" className="tm-value"
-          strokeDasharray={length}
-          strokeDashoffset={length - (length * percent) / 100}
+          cx="120" cy="120" r={R} className="tm-value"
+          strokeDasharray={LENGTH}
+          strokeDashoffset={LENGTH - (LENGTH * percent) / 100}
           style={{ visibility: percent ? "visible" : "hidden" }}
         />
       </svg>
@@ -88,7 +104,7 @@ export default function TimerView<T extends TimerSubject>({
       <div className="tm">
         <div className="tm-card tm-focus" style={tint(subject?.color ?? "#ff7628")}>
           <p className="tm-pill"><i /> Focusing on {subject?.name ?? "Study session"}</p>
-          <Dial percent={percentOf(done, goal)}>
+          <Dial percent={percentOf(done, goal)} live>
             <small>This session</small>
             <strong role="timer">{clock(session)}</strong>
             <small>{goal ? `${percentOf(done, goal)}% of subject goal` : "Keep going"}</small>
@@ -97,7 +113,7 @@ export default function TimerView<T extends TimerSubject>({
             <div><small>{subject?.name ?? "Subject"} today</small><b>{clock(done)}</b></div>
             <div><small>Total today</small><b>{clock(totalSeconds)}</b></div>
           </div>
-          <button type="button" className="tm-primary" onClick={onPause}><Pause size={15} fill="currentColor" /> Pause</button>
+          <button type="button" className="tm-primary tm-big" onClick={onPause}><Pause size={16} fill="currentColor" /> Pause</button>
         </div>
         {children}
       </div>
@@ -115,7 +131,7 @@ export default function TimerView<T extends TimerSubject>({
 
   return (
     <div className="tm">
-      <div className="tm-card tm-hero">
+      <div className="tm-card tm-hero" style={tint("#ff7628")}>
         <Dial percent={percent}>
           <small>{todayLabel}</small>
           <strong>{clock(totalSeconds)}</strong>
@@ -123,18 +139,19 @@ export default function TimerView<T extends TimerSubject>({
         </Dial>
 
         <div className="tm-summary">
+          <span className="tm-eyebrow">{greeting()}</span>
           <h1>{percent}% <span>of daily goal</span></h1>
           <p>{message}</p>
           <div className="tm-pair">
             <div><small>Daily goal</small><b>{short(goal)}</b></div>
             <div><small>Remaining</small><b>{short(Math.max(0, goal - totalSeconds))}</b></div>
           </div>
-          <button type="button" className="tm-ghost" onClick={onShare}><Share2 size={14} /> Share study card</button>
+          {/* <button type="button" className="tm-ghost" onClick={onShare}><Share2 size={14} /> Share study card</button> */}
         </div>
       </div>
 
       <div className="tm-bar">
-        <h2>Subjects</h2>
+        <h2>Subjects <em>{subjects.length}</em></h2>
         <button type="button" className="tm-primary" onClick={onAdd}><Plus size={15} /> Add subject</button>
       </div>
 
@@ -142,13 +159,14 @@ export default function TimerView<T extends TimerSubject>({
         {subjects.map((subject, index) => {
           const done = secondsFor(subject.name);
           const target = subject.targetHours * 3600;
+          const pct = percentOf(done, target);
           const open = menuId === subject.id;
           const choose = (action: () => void) => () => { setMenuId(null); action(); };
 
           return (
-            <div key={subject.id} className={`tm-card tm-subject ${open ? "is-open" : ""}`} style={tint(subject.color)}>
+            <div key={subject.id} className={`tm-card tm-subject ${open ? "is-open" : ""} ${done ? "has-time" : ""}`} style={tint(subject.color, pct)}>
               <button type="button" className="tm-play" onClick={() => onToggle(subject.id)} aria-label={`Start ${subject.name}`}>
-                <Play size={18} fill="currentColor" />
+                <span><Play size={17} fill="currentColor" /></span>
               </button>
 
               <div className="tm-info">
@@ -156,9 +174,9 @@ export default function TimerView<T extends TimerSubject>({
                   <h3>{subject.name}</h3>
                   <b>{clock(done)}</b>
                 </div>
-                <div className="tm-meter"><span style={{ width: `${percentOf(done, target)}%` }} /></div>
+                <div className="tm-meter"><span style={{ width: `${pct}%` }} /></div>
                 <p>
-                  {!target ? "No daily target" : done >= target ? "Target complete ✓" : `${percentOf(done, target)}% of ${short(target)}`}
+                  {!target ? "No daily target" : done >= target ? "Target complete ✓" : `${pct}% of ${short(target)}`}
                 </p>
               </div>
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, Users, Globe, ChevronDown, Loader2, Pause } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
@@ -92,9 +92,22 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
     setSelectedGroupId(current => current && available.some(group => group.id === current) ? current : available[0]?.id ?? "");
   }, []);
 
+  // Latest props live in a ref so the channel is created once, not on every subject change
+  const latest = useRef({ activeSubjectName, studyStartedAt });
+  const publishRef = useRef<(() => Promise<void>) | null>(null);
+
+  // When the subject changes, just re-publish presence on the existing channel
+  useEffect(() => {
+    latest.current = { activeSubjectName, studyStartedAt };
+    publishRef.current?.();
+  }, [activeSubjectName, studyStartedAt]);
+
   useEffect(() => {
     let alive = true;
+    let subscribed = false;
     let channel: ReturnType<typeof supabase.channel> | null = null;
+    let refresh: number | undefined;
+    let onVisibility: (() => void) | undefined;
 
     async function connectPresence() {
       try {
@@ -111,63 +124,73 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
         const username = profile?.username || user.user_metadata?.username || "student";
         if (!alive) return;
         await loadMyGroups(user.id);
+        if (!alive) return;
 
-        channel = supabase.channel("tapasya-live-study-room", {
+        // Remove any leftover channel with the same topic, otherwise supabase.channel()
+        // hands back the old, already-subscribed one and `.on()` throws.
+        const topic = "realtime:tapasya-live-study-room";
+        await Promise.all(supabase.getChannels().filter(c => c.topic === topic).map(c => supabase.removeChannel(c)));
+        if (!alive) return;
+
+        const ch = supabase.channel("tapasya-live-study-room", {
           config: { presence: { key: user.id } },
         });
+        channel = ch;
 
         const publishPresence = async () => {
-          if (!alive || !channel) return;
+          if (!alive || !subscribed) return;
+          const { activeSubjectName: subject, studyStartedAt: startedAt } = latest.current;
           const payload: PresenceStudent = {
             userId: user.id,
             username,
-            studying: Boolean(activeSubjectName),
-            subject: activeSubjectName,
-            studyStartedAt: activeSubjectName ? studyStartedAt : null,
+            studying: Boolean(subject),
+            subject,
+            studyStartedAt: subject ? startedAt : null,
             onlineSince: new Date().toISOString(),
           };
-          await channel.track(payload);
+          await ch.track(payload);
         };
+        publishRef.current = publishPresence;
 
-        channel
+        // All .on() listeners first, .subscribe() last
+        ch
           .on("presence", { event: "sync" }, () => {
-            if (!channel) return;
-            const state = channel.presenceState<PresenceStudent>();
+            const state = ch.presenceState<PresenceStudent>();
             const online = Object.values(state).flat().map(item => item as PresenceStudent);
             const unique = new Map<string, PresenceStudent>();
             online.forEach(item => unique.set(item.userId, item));
             setStudents([...unique.values()].sort((a, b) => Number(b.studying) - Number(a.studying) || a.username.localeCompare(b.username)));
           })
           .subscribe(async status => {
-            if (status === "SUBSCRIBED") await publishPresence();
+            if (status === "SUBSCRIBED") {
+              subscribed = true;
+              await publishPresence();
+            }
           });
 
-        const refresh = window.setInterval(publishPresence, 10000);
-        const onVisibility = () => {
+        refresh = window.setInterval(publishPresence, 10000);
+        onVisibility = () => {
           if (document.visibilityState === "visible") publishPresence();
         };
         document.addEventListener("visibilitychange", onVisibility);
         setLoading(false);
-
-        return () => {
-          window.clearInterval(refresh);
-          document.removeEventListener("visibilitychange", onVisibility);
-        };
       } catch (error) {
         console.error("Live study room error:", error);
         if (alive) setLoading(false);
       }
     }
 
-    let cleanupPresence: (() => void) | undefined;
-    connectPresence().then(cleanup => { cleanupPresence = cleanup; });
+    connectPresence();
 
     return () => {
       alive = false;
-      cleanupPresence?.();
+      subscribed = false;
+      publishRef.current = null;
+      if (refresh) window.clearInterval(refresh);
+      if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
       if (channel) supabase.removeChannel(channel);
     };
-  }, [loadMyGroups, activeSubjectName, studyStartedAt]);
+  }, [loadMyGroups]);
 
   useEffect(() => {
     setClockNow(Date.now());
