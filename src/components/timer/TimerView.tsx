@@ -208,37 +208,41 @@ export default function TimerView<T extends TimerSubject>({
           const choose = (action: () => void) => () => { setMenuId(null); action(); };
 
           return (
-            <div key={subject.id} className={`tm-card tm-subject ${open ? "is-open" : ""} ${done ? "has-time" : ""}`} style={tint(subject.color, pct)}>
-              <div className="tm-badge" aria-hidden="true">{subject.name.trim().charAt(0)}</div>
-
-              <div className="tm-info">
-                <div className="tm-line">
+            <div key={subject.id} className={`tm-card tm-subject ${open ? "is-open" : ""} ${done ? "has-time" : ""} ${target && done >= target ? "is-done" : ""}`} style={tint(subject.color, pct)}>
+              <div className="tm-top">
+                <div className="tm-badge" aria-hidden="true"><span>{subject.name.trim().charAt(0)}</span></div>
+                <div className="tm-title">
                   <h3>{subject.name}</h3>
-                  <b>{clock(done)}</b>
+                  <p>{target ? `Daily goal · ${short(target)}` : "No daily target"}</p>
                 </div>
-                <div className="tm-meter"><span style={{ width: `${pct}%` }} /></div>
-                <div className="tm-foot">
-                  <p>
-                    {!target ? "No daily target" : done >= target ? "Target complete ✓" : `${pct}% of ${short(target)}`}
-                  </p>
-                  <button type="button" className="tm-start" onClick={() => onToggle(subject.id)} aria-label={`Start ${subject.name}`}>
-                    <Play size={11} fill="currentColor" /> Start
+                <div className="tm-menu-wrap">
+                  <button type="button" className="tm-more" onClick={() => setMenuId(open ? null : subject.id)} aria-label={`Options for ${subject.name}`} aria-expanded={open}>
+                    <MoreVertical size={16} />
                   </button>
+                  {open && (
+                    <div className="tm-menu">
+                      <button type="button" onClick={choose(() => onEdit(subject))}><Pencil size={13} /> Edit subject</button>
+                      <button type="button" onClick={choose(() => onMove(index, -1))} disabled={index === 0}><ChevronUp size={13} /> Move up</button>
+                      <button type="button" onClick={choose(() => onMove(index, 1))} disabled={index === subjects.length - 1}><ChevronDown size={13} /> Move down</button>
+                      <button type="button" className="tm-danger" onClick={choose(() => onDelete(subject.id))}><Trash2 size={13} /> Delete subject</button>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="tm-menu-wrap">
-                <button type="button" className="tm-more" onClick={() => setMenuId(open ? null : subject.id)} aria-label={`Options for ${subject.name}`} aria-expanded={open}>
-                  <MoreVertical size={16} />
+              <div className="tm-mid">
+                <b className="tm-time">{clock(done)}</b>
+                <button type="button" className="tm-start" onClick={() => onToggle(subject.id)} aria-label={`Start ${subject.name}`}>
+                  <Play size={12} fill="currentColor" /> Start
                 </button>
-                {open && (
-                  <div className="tm-menu">
-                    <button type="button" onClick={choose(() => onEdit(subject))}><Pencil size={13} /> Edit subject</button>
-                    <button type="button" onClick={choose(() => onMove(index, -1))} disabled={index === 0}><ChevronUp size={13} /> Move up</button>
-                    <button type="button" onClick={choose(() => onMove(index, 1))} disabled={index === subjects.length - 1}><ChevronDown size={13} /> Move down</button>
-                    <button type="button" className="tm-danger" onClick={choose(() => onDelete(subject.id))}><Trash2 size={13} /> Delete subject</button>
-                  </div>
-                )}
+              </div>
+
+              <div>
+                <div className="tm-meter"><span style={{ width: `${pct}%` }} /></div>
+                <div className="tm-caption">
+                  <span>{!target ? "Set a target to track progress" : done >= target ? "Target complete ✓" : `${pct}% done`}</span>
+                  {!!target && done < target && <span>{short(target - done)} left</span>}
+                </div>
               </div>
             </div>
           );
