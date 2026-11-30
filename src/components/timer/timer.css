@@ -149,6 +149,26 @@
 .tm-pair small { overflow: hidden; font-size: 11px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .tm-pair b { font-size: 20px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 
+/* Editable daily goal tile */
+.tm-goal-btn { display: inline-flex; align-items: center; gap: 8px; padding: 0; color: inherit; }
+.tm-goal-btn svg { color: var(--muted); transition: color .2s; }
+.tm-goal-btn:hover svg { color: var(--accent-text); }
+.tm-goal-form { display: flex; align-items: center; gap: 4px; }
+.tm-goal-form input {
+  width: 58px; height: 30px; padding: 0 8px;
+  border: 1px solid var(--accent); border-radius: 9px;
+  background: var(--solid); color: var(--text);
+  font: inherit; font-size: 15px; font-weight: 700; outline: none;
+}
+.tm-goal-form > span { font-size: 13px; color: var(--muted); }
+.tm-goal-form button {
+  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px;
+  background: var(--soft); color: var(--muted);
+}
+.tm-goal-form button:hover { color: var(--text); }
+.tm-goal-form .tm-goal-ok { background: var(--accent); color: #fff; }
+.tm-goal-reset { margin-top: 2px; padding: 0; font-size: 10.5px; text-align: left; color: var(--accent-text); text-decoration: underline; }
+
 .tm-primary, .tm-ghost {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   height: 40px; padding: 0 20px;

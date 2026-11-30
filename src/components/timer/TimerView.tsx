@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, MoreVertical, Pause, Pencil, Play, Plus, Share2, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, MoreVertical, Pause, Pencil, Play, Plus, Share2, Trash2, X } from "lucide-react";
 import "./timer.css";
 
 export type TimerSubject = { id: number; name: string; color: string; targetHours: number };
@@ -21,6 +21,9 @@ type Props<T extends TimerSubject> = {
   onMove: (index: number, direction: -1 | 1) => void;
   onDelete: (id: number) => void;
   onShare: () => void;
+  /** Custom daily goal in hours (saved on the profile). null/undefined = use the sum of subject targets */
+  dailyGoalHours?: number | null;
+  onSetDailyGoal?: (hours: number | null) => void;
   /** Shown under the focus card while the timer is running */
   children?: ReactNode;
 };
@@ -75,9 +78,11 @@ function Dial({ percent, live, children }: { percent: number; live?: boolean; ch
 
 export default function TimerView<T extends TimerSubject>({
   todayLabel, subjects, activeId, startedAt, now, totalSeconds, secondsFor,
-  onToggle, onPause, onAdd, onEdit, onMove, onDelete, onShare, children,
+  onToggle, onPause, onAdd, onEdit, onMove, onDelete, onShare, dailyGoalHours, onSetDailyGoal, children,
 }: Props<T>) {
   const [menuId, setMenuId] = useState<number | null>(null);
+  const [editingGoal, setEditingGoal] = useState(false);
+  const [goalDraft, setGoalDraft] = useState("");
 
   // Close the subject menu on an outside click or Escape
   useEffect(() => {
@@ -120,7 +125,24 @@ export default function TimerView<T extends TimerSubject>({
     );
   }
 
-  const goal = subjects.reduce((sum, s) => sum + s.targetHours * 3600, 0);
+  const autoGoal = subjects.reduce((sum, s) => sum + s.targetHours * 3600, 0);
+  const customGoal = dailyGoalHours && dailyGoalHours > 0 ? Math.round(dailyGoalHours * 3600) : 0;
+  const goal = customGoal || autoGoal;
+
+  const startGoalEdit = () => {
+    setGoalDraft(String(+(goal / 3600).toFixed(2)));
+    setEditingGoal(true);
+  };
+  const saveGoal = () => {
+    const hours = Number(goalDraft);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 24) return;
+    onSetDailyGoal?.(Math.round(hours * 100) / 100);
+    setEditingGoal(false);
+  };
+  const resetGoal = () => {
+    onSetDailyGoal?.(null);
+    setEditingGoal(false);
+  };
   const percent = percentOf(totalSeconds, goal);
   const message =
     !goal ? "Set a daily target for your subjects." :
@@ -143,7 +165,29 @@ export default function TimerView<T extends TimerSubject>({
           <h1>{percent}% <span>of daily goal</span></h1>
           <p>{message}</p>
           <div className="tm-pair">
-            <div><small>Daily goal</small><b>{short(goal)}</b></div>
+            <div className="tm-goal">
+              <small>Daily goal{customGoal ? "" : " · auto"}</small>
+              {editingGoal ? (
+                <form className="tm-goal-form" onSubmit={event => { event.preventDefault(); saveGoal(); }}>
+                  <input
+                    type="number" min={0.5} max={24} step={0.5} autoFocus
+                    value={goalDraft} onChange={event => setGoalDraft(event.target.value)}
+                    onKeyDown={event => event.key === "Escape" && setEditingGoal(false)}
+                    aria-label="Daily goal in hours"
+                  />
+                  <span>h</span>
+                  <button type="submit" aria-label="Save goal" className="tm-goal-ok"><Check size={14} /></button>
+                  <button type="button" aria-label="Cancel" onClick={() => setEditingGoal(false)}><X size={14} /></button>
+                </form>
+              ) : (
+                <button type="button" className="tm-goal-btn" onClick={startGoalEdit} disabled={!onSetDailyGoal} title="Set daily goal">
+                  <b>{short(goal)}</b> <Pencil size={12} />
+                </button>
+              )}
+              {editingGoal && customGoal > 0 && (
+                <button type="button" className="tm-goal-reset" onClick={resetGoal}>Use subject targets</button>
+              )}
+            </div>
             <div><small>Remaining</small><b>{short(Math.max(0, goal - totalSeconds))}</b></div>
           </div>
           {/* <button type="button" className="tm-ghost" onClick={onShare}><Share2 size={14} /> Share study card</button> */}
@@ -152,7 +196,7 @@ export default function TimerView<T extends TimerSubject>({
 
       <div className="tm-bar">
         <h2>Subjects <em>{subjects.length}</em></h2>
-        <button type="button" className="tm-primary" onClick={onAdd}><Plus size={15} /> Add subject</button>
+        <button type="button" className="tm-primary tm-add" onClick={onAdd}><Plus size={15} /> Add subject</button>
       </div>
 
       <div className="tm-grid">
@@ -165,9 +209,7 @@ export default function TimerView<T extends TimerSubject>({
 
           return (
             <div key={subject.id} className={`tm-card tm-subject ${open ? "is-open" : ""} ${done ? "has-time" : ""}`} style={tint(subject.color, pct)}>
-              <button type="button" className="tm-play" onClick={() => onToggle(subject.id)} aria-label={`Start ${subject.name}`}>
-                <span><Play size={17} fill="currentColor" /></span>
-              </button>
+              <div className="tm-badge" aria-hidden="true">{subject.name.trim().charAt(0)}</div>
 
               <div className="tm-info">
                 <div className="tm-line">
@@ -175,9 +217,14 @@ export default function TimerView<T extends TimerSubject>({
                   <b>{clock(done)}</b>
                 </div>
                 <div className="tm-meter"><span style={{ width: `${pct}%` }} /></div>
-                <p>
-                  {!target ? "No daily target" : done >= target ? "Target complete ✓" : `${pct}% of ${short(target)}`}
-                </p>
+                <div className="tm-foot">
+                  <p>
+                    {!target ? "No daily target" : done >= target ? "Target complete ✓" : `${pct}% of ${short(target)}`}
+                  </p>
+                  <button type="button" className="tm-start" onClick={() => onToggle(subject.id)} aria-label={`Start ${subject.name}`}>
+                    <Play size={11} fill="currentColor" /> Start
+                  </button>
+                </div>
               </div>
 
               <div className="tm-menu-wrap">

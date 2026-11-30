@@ -718,6 +718,7 @@ export default function Home() {
   const [themeReady, setThemeReady] = useState(false);
   const [profileUsername, setProfileUsername] = useState("");
   const [profileEmail, setProfileEmail] = useState("");
+  const [dailyGoalHours, setDailyGoalHours] = useState<number | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [breakDialog, setBreakDialog] = useState<{ mode: "stop" | "logout" | "recovery"; startedAt: string | null } | null>(null);
   const [selectedBreakReason, setSelectedBreakReason] = useState("Short break");
@@ -881,6 +882,16 @@ export default function Home() {
           ? profile.username.trim()
           : "Student"
       );
+
+      // Daily goal is loaded separately so a missing column never breaks the rest of the profile
+      const { data: goalRow, error: goalError } = await supabase
+        .from("profiles")
+        .select("daily_goal_hours")
+        .eq("id", user.id)
+        .maybeSingle();
+      if (!cancelled && !goalError && goalRow?.daily_goal_hours != null) {
+        setDailyGoalHours(Number(goalRow.daily_goal_hours));
+      }
 
       try {
         const savedSubjectsRaw = localStorage.getItem("tapasya-subjects");
@@ -1074,6 +1085,22 @@ export default function Home() {
     setSelectedBreakReason("Short break");
     setBreakOtherText("");
     setBreakDialog({ mode: "stop", startedAt });
+  };
+
+  // Save the custom daily goal to Supabase (null = go back to the sum of subject targets).
+  const saveDailyGoal = async (hours: number | null) => {
+    const previous = dailyGoalHours;
+    setDailyGoalHours(hours);
+    const { data: authData } = await supabase.auth.getUser();
+    if (!authData.user) { setDailyGoalHours(previous); return; }
+    const { error } = await supabase
+      .from("profiles")
+      .update({ daily_goal_hours: hours })
+      .eq("id", authData.user.id);
+    if (error) {
+      console.error("Could not save daily goal:", error);
+      setDailyGoalHours(previous);
+    }
   };
 
   // One timestamp is shared by the dashboard timer, group sessions, World, and live presence.
@@ -1995,15 +2022,15 @@ export default function Home() {
                 <Menu size={19} />
               </button>
               {headerMenuOpen && (
-                <div onClick={event => event.stopPropagation()} className="absolute right-0 top-11 z-50 w-[230px] overflow-hidden rounded-xl border border-[#353535] bg-[#1c1c1c] p-2 shadow-[0_16px_50px_rgba(0,0,0,0.55)]]">
-                  <button type="button" onClick={() => { setSelectedTab("Community"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><MessageSquare size={16} className="text-[#FF7628"/>Community</button>
-                  <button type="button" onClick={() => { setSelectedTab("Analysis"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><BarChart3 size={16} className="text-[#FF7628"/>Analysis</button>
+                <div onClick={event => event.stopPropagation()} className="absolute right-0 top-11 z-50 w-[230px] overflow-hidden rounded-xl border border-[#353535] bg-[#1c1c1c] p-2 shadow-[0_16px_50px_rgba(0,0,0,0.55)]">
+                  <button type="button" onClick={() => { setSelectedTab("Community"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><MessageSquare size={16} className="text-[#FF7628]"/>Community</button>
+                  <button type="button" onClick={() => { setSelectedTab("Analysis"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><BarChart3 size={16} className="text-[#FF7628]"/>Analysis</button>
                 </div>
               )}
             </div>
             <div className="relative shrink-0">
               <button type="button" onClick={event => { event.stopPropagation(); setProfileMenuOpen(open => !open); }} aria-label="Open profile menu" aria-expanded={profileMenuOpen} className="flex h-9 items-center gap-2 rounded-full border border-[#303030] bg-[#191919] px-2.5 text-[#cfcfcf] transition hover:border-[#505050] hover:bg-[#242424]">
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#303030] text-[#FF7628"><UserRound size={14} /></span>
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#303030] text-[#FF7628]"><UserRound size={14} /></span>
                 <span className="hidden max-w-[110px] truncate text-[11px] font-medium sm:block">{profileUsername ? `@${profileUsername}` : "Profile"}</span>
                 <ChevronDown size={13} className={`text-[#888888] transition-transform ${profileMenuOpen ? "rotate-180" : ""}`} />
               </button>
@@ -2020,13 +2047,40 @@ export default function Home() {
                   </div>
                   <div className="px-2 py-2">
   <button
-  type="button"
-  onClick={() => { setProfileMenuOpen(false); window.location.assign("/profile/edit"); }}
-  className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-[12px] text-[#d0d0d0] hover:bg-[#292929]"
->
-  <Pencil size={15} className="text-[#FF7628]" />
-  <span className="flex-1 text-left">Edit profile</span>
-</button>
+    type="button"
+    onClick={() => { setProfileMenuOpen(false); window.location.assign("/profile/edit"); }}
+    className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-[12px] text-[#d0d0d0] hover:bg-[#292929]"
+  >
+    <Pencil size={15} className="text-[#FF7628]" />
+    <span className="flex-1 text-left">Edit profile</span>
+  </button>
+  <button
+    type="button"
+    role="switch"
+    aria-checked={appTheme === "dark"}
+    onClick={() => {
+      if (appTheme === "dark") setBackgroundEnabled(false);
+      setAppTheme(appTheme === "dark" ? "light" : "dark");
+    }}
+    className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-[12px] text-[#d0d0d0] hover:bg-[#292929]"
+  >
+    {appTheme === "dark"
+      ? <Moon size={15} className="text-[#FF7628]" />
+      : <Sun size={15} className="text-[#FF7628]" />}
+    <span className="flex-1 text-left">Dark mode</span>
+    <span
+      className="flex h-5 w-9 items-center rounded-full p-0.5 transition-colors"
+      style={{ backgroundColor: appTheme === "dark" ? "#FF7628" : "#d4d4d4" }}
+    >
+      <span
+        className="h-4 w-4 rounded-full shadow transition-transform"
+        style={{
+          backgroundColor: "#ffffff",
+          transform: appTheme === "dark" ? "translateX(16px)" : "translateX(0)",
+        }}
+      />
+    </span>
+  </button>
 
   {appTheme === "dark" && (
     <button
@@ -2106,6 +2160,8 @@ export default function Home() {
           onMove={moveSubject}
           onDelete={deleteSubject}
           onShare={() => { setShareOpen(true); changeShareTheme(shareTheme); }}
+          dailyGoalHours={dailyGoalHours}
+          onSetDailyGoal={saveDailyGoal}
         >
           <LiveStudyRoom
             activeSubjectName={subjects.find(subject => subject.id === activeSubject)?.name ?? null}
