@@ -12,6 +12,11 @@ import GroupsPanel from "@/components/groups/GroupsPanel";
 import LiveStudyRoom from "@/components/LiveStudyRoom";
 import CommunityPanel from "@/components/community/CommunityPanel";
 import { createClient } from "@/lib/supabase/client";
+import TodoPlanner from "@/components/planner/TodoPlanner";
+import CalendarView from "@/components/planner/CalendarView";
+import { useSyncedTasks } from "@/lib/useSyncedTasks";
+import WorldView from "@/components/world/WorldView";
+import TimerView from "@/components/timer/TimerView";
 
 type Subject = {
   id: number;
@@ -587,7 +592,7 @@ function drawShareCard(input: ShareCardInput): HTMLCanvasElement | null {
 
   ctx.fillStyle = "#8a8a8a";
   ctx.font = `500 32px ${SANS}`;
-  ctx.fillText("total focused study time", W / 2, 1112);
+  ctx.fillText("focused study time today", W / 2, 1112);
 
   // ---------- stat chips ----------
   const totalTargetSeconds = subjects.reduce((sum, s) => sum + (s.targetHours || 0) * 3600, 0);
@@ -687,7 +692,7 @@ export default function Home() {
   const [subjects, setSubjects] = useState<Subject[]>(INITIAL_SUBJECTS);
   const [subjectsLoaded, setSubjectsLoaded] = useState(false);
   const savedSubjectConfigRef = useRef("");
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const { tasks, setTasks, syncError } = useSyncedTasks();
   const [activeSubject, setActiveSubject] = useState<number | null>(null);
   const [activeSessionStartedAt, setActiveSessionStartedAt] = useState<string | null>(null);
   const studySessionRunRef = useRef(0);
@@ -705,7 +710,6 @@ export default function Home() {
   const [calendarModal, setCalendarModal] = useState(false);
 
   const [selectedTab, setSelectedTab] = useState("Timer");
-  const [worldActivityPeriod, setWorldActivityPeriod] = useState<"today" | "yesterday">("today");
   const [menuId, setMenuId] = useState<number | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
@@ -1029,22 +1033,6 @@ export default function Home() {
       })
     );
 
-    try {
-      const savedTasks = localStorage.getItem("tapasya-tasks");
-
-      if (savedTasks) {
-        const parsed = JSON.parse(savedTasks);
-        if (Array.isArray(parsed)) {
-          setTasks(parsed.map((t: Task & { date?: string }) => ({
-            ...t,
-            deadline: t.deadline || t.date || "",
-          })));
-        }
-      }
-    } catch (error) {
-      console.error("Could not load saved data:", error);
-    }
-
     setReady(true);
   }, []);
 
@@ -1076,11 +1064,6 @@ export default function Home() {
       }
     })();
   }, [subjects, ready, subjectsLoaded, authReady]);
-
-  useEffect(() => {
-    if (!ready) return;
-    localStorage.setItem("tapasya-tasks", JSON.stringify(tasks));
-  }, [tasks, ready]);
 
   // Use one stop path for every timer control so the break prompt is consistent.
   const stopActiveStudySession = () => {
@@ -1660,7 +1643,7 @@ export default function Home() {
   function buildShareCanvas(theme: ShareThemeId = shareTheme) {
     return drawShareCard({
       username: profileUsername || "student",
-      subjects,
+      subjects: subjects.map(s => ({ ...s, seconds: dailySecondsForSubject(s.name) })),
       theme,
       siteLabel: "tapasya",
     });
@@ -2127,566 +2110,82 @@ export default function Home() {
 
       {/* TIMER PAGE */}
       {selectedTab === "Timer" && (
-        <>
-          {activeSubject !== null ? (
-            <>
-              {(() => {
-                const runningSubject = subjects.find(subject => subject.id === activeSubject);
-                return (
-                  <>
-                    <div className="flex h-[38px] items-center gap-3 px-4 text-[12px] text-[#c9c9c9]">
-                      <span className="font-semibold">{runningSubject?.name ?? "Study session"}</span>
-                      <span className="font-mono tabular-nums">{formatTime(runningSubject ? dailySecondsForSubject(runningSubject.name) : dailyTotalSeconds)}</span>
-                      <div className="flex-1" />
-                    </div>
-                    <section className="mx-3 mb-2 flex min-h-[94px] items-center justify-between rounded-xl bg-[#151515] px-4 py-3">
-                      <div>
-                        <p className="text-[11px] font-medium text-[#cccccc]">Total focus time</p>
-                        <p className="mt-1 font-mono text-[32px] font-semibold leading-none tracking-tight text-[#e6e6e6]">{formatTime(dailyTotalSeconds)}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="font-mono text-[12px] text-[#FF7628]">{formatTime(runningSubject ? dailySecondsForSubject(runningSubject.name) : dailyTotalSeconds)}</p>
-                        <p className="mt-1 text-[9px] text-[#777777]">{runningSubject?.name ?? "STUDYING"}</p>
-                      </div>
-                    </section>
-                    <LiveStudyRoom
-                      activeSubjectName={runningSubject?.name ?? null}
-                      studyStartedAt={activeSessionStartedAt}
-                      onPause={stopActiveStudySession}
-                    />
-                  </>
-                );
-              })()}
-            </>
-          ) : (
-          <>
-          <section className="timer-glow mx-4 mt-4 rounded-xl bg-[#151515] px-5 py-8 text-center">
-  <p className="text-[14px] font-medium text-[#cccccc]">{todayLabel}</p>
-  <p className="mt-3 font-mono text-[56px] font-semibold tracking-tight text-[#e6e6e6]">
-    {formatTime(dailyTotalSeconds)}
-  </p>
-  {(() => {
-    const goal = subjects.reduce((sum, s) => sum + s.targetHours * 3600, 0);
-    const percent = goal ? Math.min(100, Math.round((dailyTotalSeconds / goal) * 100)) : 0;
-    return (
-      <div className="mx-auto mt-4 max-w-[360px]">
-        <div className="h-2 overflow-hidden rounded-full" style={{ background: "rgba(128,128,128,0.2)" }}>
-          <div className="h-full rounded-full bg-[#FF7628] transition-all" style={{ width: `${percent}%` }} />
-        </div>
-        <p className="mt-2 text-[12px] text-[#888888]">{percent}% of daily goal</p>
-      </div>
-    );
-  })()}
-</section>
+        <TimerView
+          todayLabel={todayLabel}
+          subjects={subjects}
+          activeId={activeSubject}
+          startedAt={activeSessionStartedAt}
+          now={dailyNow}
+          totalSeconds={dailyTotalSeconds}
+          secondsFor={dailySecondsForSubject}
+          onToggle={toggleSubjectTimer}
+          onPause={stopActiveStudySession}
+          onAdd={openAddSubject}
+          onEdit={openEditSubject}
+          onMove={moveSubject}
+          onDelete={deleteSubject}
+          onShare={() => { setShareOpen(true); changeShareTheme(shareTheme); }}
+        >
+          <LiveStudyRoom
+            activeSubjectName={subjects.find(subject => subject.id === activeSubject)?.name ?? null}
+            studyStartedAt={activeSessionStartedAt}
+            onPause={stopActiveStudySession}
+          />
+        </TimerView>
+      )}
 
-          {subjects.map((subject, index) => {
-            const active = activeSubject === subject.id;
-
-            return (
-              <div key={subject.id} className="group relative mx-4 mt-3 flex h-[60px] items-center rounded-xl bg-[#151515] px-4 hover:bg-[#191919]">
-                <button
-                  onClick={() => toggleSubjectTimer(subject.id)}
-                  className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[#111111]"
-                  style={{ backgroundColor: subject.color }}
-                >
-                  {active
-                    ? <Pause size={13} fill="currentColor" />
-                    : <Play size={13} fill="currentColor" className="ml-0.5" />}
-                </button>
-
-                <span className="ml-2 text-[13px] font-medium text-[#c6c6c6]">
-                  {subject.name}
-                </span>
-
-                <div className="flex-1" />
-
-                <span className="font-mono text-[13px] tabular-nums text-[#c5c5c5]">
-                  {formatTime(dailySecondsForSubject(subject.name))}
-                </span>
-
-                <div className="relative ml-2">
-                  <button
-                    onClick={e => {
-                      e.stopPropagation();
-                      setMenuId(menuId === subject.id ? null : subject.id);
-                    }}
-                    className="flex h-8 w-5 items-center justify-center text-[#888888] hover:text-white"
-                  >
-                    <MoreVertical size={15} />
-                  </button>
-
-                  {menuId === subject.id && (
-                    <div onClick={e => e.stopPropagation()} className="absolute right-0 top-8 z-20 w-[165px] rounded-md border border-[#353535] bg-[#222222] py-1 shadow-xl">
-                      <button onClick={() => openEditSubject(subject)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] hover:bg-[#333333]">
-                        <Pencil size={13} /> Edit subject
-                      </button>
-                      <button onClick={() => moveSubject(index, -1)} disabled={index === 0} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] hover:bg-[#333333] disabled:opacity-30">
-                        <ChevronUp size={13} /> Move up
-                      </button>
-                      <button onClick={() => moveSubject(index, 1)} disabled={index === subjects.length - 1} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] hover:bg-[#333333] disabled:opacity-30">
-                        <ChevronDown size={13} /> Move down
-                      </button>
-                      <div className="my-1 border-t border-[#383838]" />
-                      <button onClick={() => deleteSubject(subject.id)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-red-400 hover:bg-[#333333]">
-                        <Trash2 size={13} /> Delete subject
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-
-          <div className="px-4 pt-[18px]">
-            <button
-              onClick={() => subjects.length ? openEditSubject(subjects[0]) : openAddSubject()}
-              className="flex items-center gap-1.5 rounded-md bg-[#292929] px-2.5 py-1.5 text-[11px] text-[#aaaaaa] hover:bg-[#363636] hover:text-white"
-            >
-              <Pencil size={11} /> Edit subject
-            </button>
-          </div>
-          </>
-          )}
-        </>
+      {(selectedTab === "To-Do" || selectedTab === "Calendar") && syncError && (
+        <p role="alert" className="mx-4 mt-3 rounded-lg border border-red-500/40 px-3 py-2 text-[12px] text-red-500">
+          {syncError}
+        </p>
       )}
 
       {/* WEEKLY TO-DO PLANNER */}
       {selectedTab === "To-Do" && (
-        <section className="w-full rounded-xl bg-[#151515] px-5 py-8 text-center">
-          <div className="px-3 pb-3 pt-3">
-            <h1 className="text-[15px] font-semibold text-[#dddddd]">
-              {selectedDate ? parseDate(selectedDate).toLocaleDateString("en-US", {
-                weekday: "short", month: "2-digit", day: "2-digit"
-              }) : ""}
-            </h1>
-          </div>
-
-          <div className="grid grid-cols-7 border-b border-[#242424]">
-            {week.map(day => {
-              const key = dateKey(day);
-              const selected = selectedDate === key;
-              const isToday = todayKey === key;
-
-              return (
-                <button
-                  key={key}
-                  onClick={() => setSelectedDate(key)}
-                  className="relative flex h-[60px] flex-col items-center justify-center gap-1 text-[10px] text-[#999999] hover:bg-[#1b1b1b]"
-                >
-                  <span className={selected ? "text-white" : ""}>{formatDay(day)}</span>
-                  <span className={`flex h-[22px] w-[22px] items-center justify-center rounded-md ${
-                    selected ? "bg-[#333333] text-white" : "bg-[#242424] text-[#777777]"
-                  }`}>
-                    {day.getDate()}
-                  </span>
-                  {(selected || isToday) && (
-                    <span className="absolute bottom-0 h-[2px] w-5 rounded-full bg-white" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center justify-between px-3 py-2">
-            <button onClick={() => changeWeek(-1)} className="text-[11px] text-[#888888] hover:text-white">
-              ← Previous week
-            </button>
-            <button onClick={goToToday} className="text-[11px] text-[#aaaaaa] hover:text-white">
-              Today
-            </button>
-            <button onClick={() => changeWeek(1)} className="text-[11px] text-[#888888] hover:text-white">
-              Next week →
-            </button>
-          </div>
-
-          <div className="w-full">
-            {subjects.map(subject => (
-              <div key={subject.id} className="grid min-h-[58px] grid-cols-[minmax(112px,1.2fr)_repeat(7,minmax(0,1fr))] border-b border-[#242424]">
-                <div className="flex items-start gap-1.5 px-3 pt-3">
-                  <span className="mt-[2px] h-[13px] w-[3px] shrink-0 rounded-full" style={{ backgroundColor: subject.color }} />
-                  <span className="truncate text-[12px] font-medium text-[#c8c8c8]">{subject.name}</span>
-                  <button onClick={() => openAddTask(subject.name)} className="ml-0.5 flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded border border-[#777777] text-[#aaaaaa] hover:border-white hover:text-white">
-                    <Plus size={11} />
-                  </button>
-                </div>
-
-                {week.map(day => {
-                  const key = dateKey(day);
-                  const dayTasks = tasks.filter(t => t.subject === subject.name && t.deadline === key);
-
-                  return (
-                    <div key={key} onClick={() => setSelectedDate(key)} className={`min-w-0 border-l border-[#202020] px-1 py-1.5 ${selectedDate === key ? "bg-[#1a1a1a]" : ""}`}>
-                      <div className="flex flex-col gap-1">
-                        {dayTasks.map(task => (
-                          <div key={task.id} className="group/task flex min-w-0 items-start gap-1 rounded-sm bg-[#252525] px-1 py-1">
-                            <button onClick={e => { e.stopPropagation(); toggleTask(task.id); }} className={`mt-[1px] shrink-0 ${task.completed ? "text-[#FF7628]" : "text-[#777777]"}`}>
-                              <Check size={10} />
-                            </button>
-                            <button onClick={e => { e.stopPropagation(); openEditTask(task); }} className={`min-w-0 break-words text-left text-[9px] leading-[13px] ${task.completed ? "text-[#777777] line-through" : "text-[#cccccc]"}`}>
-                              {task.title}
-                            </button>
-                            <button onClick={e => { e.stopPropagation(); deleteTask(task.id); }} className="ml-auto hidden shrink-0 text-[#777777] hover:text-red-400 group-hover/task:block">
-                              <X size={10} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        </section>
+        <TodoPlanner
+          subjects={subjects}
+          tasks={tasks}
+          week={week}
+          selectedDate={selectedDate}
+          todayKey={todayKey}
+          onSelectDate={setSelectedDate}
+          onChangeWeek={changeWeek}
+          onToday={goToToday}
+          onAddTask={openAddTask}
+          onToggle={toggleTask}
+          onEdit={openEditTask}
+          onDelete={deleteTask}
+        />
       )}
 
       {/* MONTHLY CALENDAR */}
       {selectedTab === "Calendar" && (
-        <section className="w-full">
-          {/* Month navigation */}
-          <div className="flex items-center justify-between px-3 py-3">
-            <h1 className="text-[15px] font-semibold text-[#dddddd]">
-              {calendarStart?.toLocaleDateString("en-US", { month: "short" }) ?? ""}
-            </h1>
-
-            <div className="flex items-center gap-3">
-              <button onClick={goToCalendarToday} className="text-[11px] text-[#888888] hover:text-white">
-                Today
-              </button>
-              <button onClick={() => changeCalendarMonth(-1)} className="text-[#888888] hover:text-white">
-                <ChevronLeft size={16} />
-              </button>
-              <button onClick={() => changeCalendarMonth(1)} className="text-[#888888] hover:text-white">
-                <ChevronRight size={16} />
-              </button>
-            </div>
-          </div>
-
-          {/* Two continuous months */}
-          {calendarMonths.map((month, monthIndex) => {
-            const year = month.getFullYear();
-            const monthNumber = month.getMonth();
-            const weeks = getMonthWeeks(year, monthNumber);
-
-            return (
-              <div key={`${year}-${monthNumber}`} className="w-full">
-                {monthIndex > 0 && (
-                  <div className="border-b border-[#242424] px-3 py-3">
-                    <h2 className="text-[14px] font-semibold text-[#dddddd]">
-                      {monthName(month)}
-                    </h2>
-                  </div>
-                )}
-
-                {/* Weekday headings */}
-                <div className="grid grid-cols-7 border-b border-[#242424]">
-                  {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day, i) => (
-                    <div key={day} className={`flex h-[32px] items-center justify-center text-[10px] ${
-                      i >= 5 ? "text-[#777777]" : "text-[#aaaaaa]"
-                    }`}>
-                      {day}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Calendar week rows */}
-                {weeks.map((days, weekIndex) => (
-                  <div key={weekIndex} className="grid grid-cols-7 border-b border-[#242424]">
-                    {days.map((day, dayIndex) => {
-                      const key = dateKey(day);
-                      const inMonth = day.getMonth() === monthNumber;
-                      const isToday = key === todayKey;
-                      const selected = key === calendarSelectedDate;
-
-                      const dayTasks = tasks.filter(t => t.deadline === key);
-
-                      return (
-                        <button
-                          key={key}
-                          onClick={() => openCalendarDate(key)}
-                          className={`relative flex min-h-[74px] min-w-0 flex-col items-stretch px-1.5 pt-2 text-left transition hover:bg-[#1c1c1c] sm:min-h-[90px] sm:px-2 ${
-                            !inMonth ? "opacity-25" : ""
-                          } ${selected ? "bg-[#191919]" : ""}`}
-                        >
-                          <div className="flex justify-center">
-                            <span className={`flex h-[20px] min-w-[20px] items-center justify-center rounded-full text-[10px] ${
-                              isToday
-                                ? "bg-[#eeeeee] font-semibold text-[#111111]"
-                                : selected
-                                ? "bg-[#333333] text-white"
-                                : dayIndex >= 5
-                                ? "text-[#777777]"
-                                : "text-[#c5c5c5]"
-                            }`}>
-                              {day.getDate()}
-                            </span>
-                          </div>
-
-                          {/* Task bars */}
-                          <div className="mt-1 flex min-w-0 flex-col gap-[3px]">
-                            {dayTasks.slice(0, 2).map(task => {
-                              const subject = subjects.find(s => s.name === task.subject);
-                              const barColor = subject?.color ?? "#FF7628";
-
-                              return (
-                                <div
-                                  key={task.id}
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    openEditTask(task);
-                                  }}
-                                  className="flex h-[13px] min-w-0 items-center gap-1 overflow-hidden rounded-[3px] px-1 text-[8px] sm:text-[9px]"
-                                  style={{
-                                    backgroundColor: `${barColor}30`,
-                                    color: barColor,
-                                  }}
-                                >
-                                  {task.completed && <Check size={9} className="shrink-0" />}
-                                  <span className={`truncate ${task.completed ? "line-through opacity-60" : ""}`}>
-                                    {task.title}
-                                  </span>
-                                </div>
-                              );
-                            })}
-
-                            {dayTasks.length > 2 && (
-                              <span className="px-1 text-[8px] text-[#888888]">
-                                +{dayTasks.length - 2} more
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            );
-          })}
-
-          {/* Calendar footer */}
-          <div className="flex items-center justify-between px-3 py-3 text-[10px] text-[#777777]">
-            <span>{tasks.length} scheduled tasks</span>
-            <button
-              onClick={() => openCalendarDate(calendarSelectedDate || todayKey)}
-              className="flex items-center gap-1.5 rounded-md bg-[#292929] px-2.5 py-1.5 text-[#bbbbbb] hover:bg-[#383838] hover:text-white"
-            >
-              <Plus size={12} /> Add task
-            </button>
-          </div>
-        </section>
+        <CalendarView
+          subjects={subjects}
+          tasks={tasks}
+          month={calendarStart}
+          selectedDate={calendarSelectedDate}
+          todayKey={todayKey}
+          onSelectDate={setCalendarSelectedDate}
+          onChangeMonth={changeCalendarMonth}
+          onToday={goToCalendarToday}
+          onAddTask={date => openAddTask("", date)}
+          onToggle={toggleTask}
+          onEdit={openEditTask}
+          onDelete={deleteTask}
+        />
       )}
 
       {/* WORLD STUDY ACTIVITY */}
-      {selectedTab === "World" && (() => {
-        const liveSessions = worldSessions.filter(session => session.ended_at === null);
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
-        const yesterdayStart = new Date(todayStart);
-        yesterdayStart.setDate(yesterdayStart.getDate() - 1);
-
-        const todaySessions = worldSessions.filter(session =>
-          new Date(session.started_at).getTime() >= todayStart.getTime()
-        );
-        const yesterdaySessions = worldSessions.filter(session => {
-          const started = new Date(session.started_at).getTime();
-          return started >= yesterdayStart.getTime() && started < todayStart.getTime();
-        });
-
-        const getSessionSeconds = (session: WorldStudySession) => {
-          const start = new Date(session.started_at).getTime();
-          const end = session.ended_at ? new Date(session.ended_at).getTime() : dailyNow;
-          return Math.max(0, Math.floor((end - start) / 1000));
-        };
-
-        const todaySeconds = todaySessions.reduce((total, session) => total + getSessionSeconds(session), 0);
-        const uniqueStudentsToday = new Set(todaySessions.map(session => session.user_id)).size;
-
-        const buildStudentActivity = (sessions: WorldStudySession[]) => Array.from(
-          sessions.reduce((map, session) => {
-            const existing = map.get(session.user_id);
-            const startedAt = new Date(session.started_at).getTime();
-            const duration = getSessionSeconds(session);
-
-            if (!existing) {
-              map.set(session.user_id, {
-                user_id: session.user_id,
-                username: session.username || "student",
-                totalSeconds: duration,
-                isStudying: session.ended_at === null,
-                latestStartedAt: startedAt,
-                latestSubject: session.subject_name || "Study session",
-              });
-            } else {
-              existing.totalSeconds += duration;
-              if (session.ended_at === null) existing.isStudying = true;
-              if (startedAt >= existing.latestStartedAt) {
-                existing.latestStartedAt = startedAt;
-                existing.latestSubject = session.subject_name || "Study session";
-                existing.username = session.username || existing.username;
-              }
-            }
-            return map;
-          }, new Map<string, {
-            user_id: string;
-            username: string;
-            totalSeconds: number;
-            isStudying: boolean;
-            latestStartedAt: number;
-            latestSubject: string;
-          }>())
-            .values()
-        ).sort((a, b) => b.latestStartedAt - a.latestStartedAt);
-
-        const todayActivity = buildStudentActivity(todaySessions);
-        const yesterdayActivity = buildStudentActivity(yesterdaySessions);
-
-        const renderActivityGroup = (
-          title: string,
-          subtitle: string,
-          students: ReturnType<typeof buildStudentActivity>,
-          emptyText: string
-        ) => (
-          <div className="overflow-hidden rounded-xl border border-[#292929] bg-[#151515]">
-            <div className="flex items-center justify-between border-b border-[#292929] px-4 py-4 sm:px-5">
-              <div>
-                <h2 className="text-[13px] font-semibold text-[#eeeeee]">{title}</h2>
-                <p className="mt-1 text-[10px] text-[#777777]">{subtitle}</p>
-              </div>
-              <span className="rounded-full bg-[#242424] px-2.5 py-1 text-[10px] tabular-nums text-[#bdbdbd]">
-                {students.length} {students.length === 1 ? "student" : "students"}
-              </span>
-            </div>
-
-            {students.length === 0 ? (
-              <div className="px-5 py-10 text-center text-[11px] text-[#777777]">{emptyText}</div>
-            ) : (
-              <div className="divide-y divide-[#252525]">
-                {students.map(student => (
-                  <div key={student.user_id} className="flex items-center gap-3 px-4 py-4 sm:px-5">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#2b211b] text-[12px] font-semibold text-[#FF7628]">
-                      {(student.username || "S").slice(0, 1).toUpperCase()}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[12px] font-semibold text-[#e5e5e5]">@{student.username}</p>
-                      <p className="mt-1 truncate text-[10px] text-[#858585]">{student.latestSubject}</p>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <p className="font-mono text-[12px] tabular-nums text-[#FF7628]">{formatTime(student.totalSeconds)}</p>
-                      <p className={`mt-1 flex items-center justify-end gap-1 text-[9px] ${student.isStudying ? "text-[#8fdaa9]" : "text-[#777777]"}`}>
-                        <span className={`h-1.5 w-1.5 rounded-full ${student.isStudying ? "bg-[#35bd70] animate-pulse" : "bg-[#777777]"}`} />
-                        {student.isStudying ? "STUDYING NOW" : "STUDIED"}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-
-        return (
-          <section className="tapasya-world w-full px-4 pb-12 pt-7 sm:px-6">
-            {/* <div className="mb-7 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <p className="text-[10px] font-semibold uppercase tracking-[0.24em] text-[#FF7628]">TAPASYA · WORLD</p>
-                <h1 className="mt-2 text-[25px] font-semibold tracking-tight text-[#eeeeee] sm:text-[30px]">The world is studying.</h1>
-                <p className="mt-2 max-w-[560px] text-[12px] leading-6 text-[#858585]">
-                  A live view of students putting in the work, one focused session at a time.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 self-start rounded-full border border-[#24452f] bg-[#14231a] px-3 py-1.5">
-                <span className="h-2 w-2 animate-pulse rounded-full bg-[#36c477]" />
-                <span className="text-[10px] font-medium text-[#8fdaa9]">LIVE · refreshes automatically</span>
-              </div>
-            </div> */}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="rounded-xl border border-[#292929] bg-[#171717] p-5">
-                <p className="text-[11px] text-[#888888]">Studying right now</p>
-                <p className="mt-2 font-mono text-[32px] font-semibold tracking-tight text-white">{liveSessions.length.toLocaleString()}</p>
-                <p className="mt-1 text-[10px] text-[#666666]">Active focus sessions</p>
-              </div>
-              <div className="rounded-xl border border-[#292929] bg-[#171717] p-5">
-                <p className="text-[11px] text-[#888888]">Study time today</p>
-                <p className="mt-2 font-mono text-[32px] font-semibold tracking-tight text-white">{formatTime(todaySeconds)}</p>
-                <p className="mt-1 text-[10px] text-[#666666]">Combined recorded time</p>
-              </div>
-              <div className="rounded-xl border border-[#292929] bg-[#171717] p-5">
-                <p className="text-[11px] text-[#888888]">Students active today</p>
-                <p className="mt-2 font-mono text-[32px] font-semibold tracking-tight text-white">{uniqueStudentsToday.toLocaleString()}</p>
-                <p className="mt-1 text-[10px] text-[#666666]">Unique students with a session</p>
-              </div>
-            </div>
-
-            {worldLoading && worldSessions.length === 0 ? (
-              <div className="mt-8 rounded-xl border border-[#292929] bg-[#151515] px-5 py-14 text-center text-[12px] text-[#777777]">
-                Loading worldwide activity…
-              </div>
-            ) : worldError ? (
-              <div className="mt-8 rounded-xl border border-[#292929] bg-[#151515] px-5 py-12 text-center">
-                <p className="text-[12px] text-[#e6a07b]">{worldError}</p>
-                <p className="mx-auto mt-2 max-w-[600px] text-[10px] leading-5 text-[#777777]">
-                  Run the accompanying global-study-sessions.sql migration in Supabase, then refresh this page.
-                </p>
-              </div>
-            ) : (
-              <div className="mt-8">
-                <div className="mb-4 flex items-center gap-1 rounded-xl border border-[#292929] bg-[#101010] p-1">
-                  <button
-                    type="button"
-                    onClick={() => setWorldActivityPeriod("yesterday")}
-                    aria-pressed={worldActivityPeriod === "yesterday"}
-                    className={`flex-1 rounded-lg px-4 py-2.5 text-[12px] font-medium transition ${
-                      worldActivityPeriod === "yesterday"
-                        ? "bg-[#242424] text-white shadow-sm"
-                        : "text-[#858585] hover:bg-[#191919] hover:text-[#dddddd]"
-                    }`}
-                  >
-                    Yesterday
-                    <span className={`ml-2 text-[10px] ${worldActivityPeriod === "yesterday" ? "text-[#FF7628]" : "text-[#666666]"}`}>
-                      {yesterdayActivity.length}
-                    </span>
-                  </button>                  <button
-                    type="button"
-                    onClick={() => setWorldActivityPeriod("today")}
-                    aria-pressed={worldActivityPeriod === "today"}
-                    className={`flex-1 rounded-lg px-4 py-2.5 text-[12px] font-medium transition ${
-                      worldActivityPeriod === "today"
-                        ? "bg-[#242424] text-white shadow-sm"
-                        : "text-[#858585] hover:bg-[#191919] hover:text-[#dddddd]"
-                    }`}
-                  >
-                    Today
-                    <span className={`ml-2 text-[10px] ${worldActivityPeriod === "today" ? "text-[#FF7628]" : "text-[#666666]"}`}>
-                      {todayActivity.length}
-                    </span>
-                  </button>
-
-                </div>
-                {worldActivityPeriod === "today"
-                  ? renderActivityGroup(
-                      "Students who studied today",
-                      "Everyone who has logged a study session today",
-                      todayActivity,
-                      "No study sessions yet today."
-                    )
-                  : renderActivityGroup(
-                      "Students who studied yesterday",
-                      "Everyone who logged a study session yesterday",
-                      yesterdayActivity,
-                      "No study sessions were recorded yesterday."
-                    )}
-              </div>
-            )}
-
-            <p className="mt-4 text-[10px] leading-5 text-[#666666]">
-              Your study activity is shared on this page while your timer is running. Only your username, subject and session duration are displayed.
-            </p>
-          </section>
-        );
-      })()}
-
+      {selectedTab === "World" && (
+        <WorldView
+          sessions={worldSessions}
+          loading={worldLoading}
+          error={worldError}
+          now={dailyNow}
+          myUsername={profileUsername}
+        />
+      )}
 
       {/* PERSONAL ANALYSIS */}
       {selectedTab === "Analysis" && (() => {
