@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
-  Avatar, StudyLamp, dayStart, formatStudyTime, localDay, secondsBetween, shiftDay, tint,
+  Avatar, StudyLamp, dayStart, formatStudyTime, isLive, localDay, secondsBetween, shiftDay, tint,
   type Group, type GroupMessage, type Member, type StudySession,
 } from "./shared";
 
@@ -85,44 +85,71 @@ export default function GroupRoom({
     return () => window.clearInterval(timer);
   }, []);
 
-  const loadSessions = useCallback(async () => {
-    const { data, error } = await supabase
-      .from("study_sessions")
-      .select("id, group_id, user_id, started_at, ended_at")
-      .eq("group_id", group.id)
-      .order("started_at", { ascending: false });
+  // Study time comes from global_study_sessions, the same table the Timer and
+  // World pages use, so all three always show the same numbers.
+  const memberKey = members.map(member => member.user_id).sort().join(",");
+  const loadingSessions = useRef(false);
 
-    if (error) {
-      console.error("Study sessions load error:", error);
-      setSessionsError("Could not load study time.");
+  const loadSessions = useCallback(async () => {
+    if (loadingSessions.current) return;
+    if (!memberKey) {
+      setSessions([]);
       return;
     }
+    loadingSessions.current = true;
+    const rows: StudySession[] = [];
 
-    setSessions((data ?? []) as StudySession[]);
-    setSessionsError("");
-  }, [group.id]);
+    try {
+      // Supabase returns at most 1000 rows at a time
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase
+          .from("global_study_sessions")
+          .select("id, user_id, started_at, ended_at")
+          .in("user_id", memberKey.split(","))
+          .order("started_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, from + 999);
+
+        if (error) {
+          console.error("Study sessions load error:", error.code, error.message);
+          setSessionsError("Could not load study time.");
+          return;
+        }
+        rows.push(...((data ?? []) as StudySession[]));
+        if ((data?.length ?? 0) < 1000) break;
+      }
+
+      setSessions(rows);
+      setSessionsError("");
+    } finally {
+      loadingSessions.current = false;
+    }
+  }, [memberKey]);
 
   useEffect(() => {
     loadSessions();
 
     // Realtime updates when a member starts/stops studying.
-    const channel = supabase
-      .channel(`study-sessions-${group.id}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "study_sessions", filter: `group_id=eq.${group.id}` },
-        () => loadSessions()
-      )
-      .subscribe();
+    const ids = memberKey.split(",");
+    const channel = memberKey && ids.length <= 100
+      ? supabase
+          .channel(`group-study-${group.id}`)
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "global_study_sessions", filter: `user_id=in.(${memberKey})` },
+            () => loadSessions()
+          )
+          .subscribe()
+      : null;
 
-    // Fallback polling in case Realtime is not enabled for study_sessions.
-    const timer = window.setInterval(loadSessions, 3000);
+    // Fallback polling in case Realtime is not enabled.
+    const timer = window.setInterval(loadSessions, 10000);
 
     return () => {
       window.clearInterval(timer);
-      supabase.removeChannel(channel);
+      if (channel) supabase.removeChannel(channel);
     };
-  }, [group.id, loadSessions]);
+  }, [group.id, memberKey, loadSessions]);
 
   const loadMessages = useCallback(async () => {
     const { data, error } = await supabase
@@ -236,7 +263,7 @@ export default function GroupRoom({
 
   const live = members.map(member => ({
     ...member,
-    studying: sessions.some(s => s.user_id === member.user_id && !s.ended_at),
+    studying: sessions.some(s => s.user_id === member.user_id && isLive(s, now)),
     seconds: timeFor(member.user_id, dayStart(today), dayStart(shiftDay(today, 1))),
   })).sort((a, b) => Number(b.studying) - Number(a.studying) || b.seconds - a.seconds);
 

@@ -23,7 +23,6 @@ export type Member = {
 
 export type StudySession = {
   id: string;
-  group_id: string;
   user_id: string;
   started_at: string;
   ended_at: string | null;
@@ -66,8 +65,15 @@ export const shiftDay = (key: string, days: number) => {
   return localDay(date);
 };
 
+// A timer left open longer than this was almost certainly never stopped
+const STALE_MS = 24 * 60 * 60 * 1000;
+
+export const isLive = (session: StudySession, now: number) =>
+  session.ended_at === null && now - new Date(session.started_at).getTime() < STALE_MS;
+
 // Seconds of a session that fall inside [from, to). A running session ends "now".
 export const secondsBetween = (session: StudySession, from: number, to: number, now: number) => {
+  if (session.ended_at === null && !isLive(session, now)) return 0;
   const start = Math.max(from, new Date(session.started_at).getTime());
   const end = Math.min(to, session.ended_at ? new Date(session.ended_at).getTime() : now);
   return Math.max(0, Math.floor((end - start) / 1000));
