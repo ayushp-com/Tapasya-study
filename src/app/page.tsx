@@ -15,6 +15,7 @@ import { createClient } from "@/lib/supabase/client";
 import TodoPlanner from "@/components/planner/TodoPlanner";
 import CalendarView from "@/components/planner/CalendarView";
 import { useSyncedTasks } from "@/lib/useSyncedTasks";
+import { useEndSessionOnClose } from "@/lib/useEndSessionOnClose";
 import WorldView from "@/components/world/WorldView";
 import TimerView from "@/components/timer/TimerView";
 
@@ -1180,10 +1181,15 @@ export default function Home() {
         })))
         .select("id");
 
-      if (insertError) {
-        console.error("Could not start group study session:", insertError);
-        return;
-      }
+              if (insertError) {
+          console.error(
+            "Could not start group study session:",
+            insertError.code,
+            insertError.message,
+            insertError.details
+          );
+          return;
+        }
 
       if (studySessionRunRef.current !== runId && createdSessions?.length) {
         const { error: stopError } = await supabase
@@ -1263,6 +1269,9 @@ export default function Home() {
     void syncGlobalStudySession();
     return () => { cancelled = true; };
   }, [activeSubject, activeSessionStartedAt, activeSubjectNameForSync, authReady]);
+
+  // Stop the session right away if the tab or browser is closed.
+  useEndSessionOnClose(authReady && activeSubject !== null);
 
   // Refresh the heartbeat while this focus timer is running.
   // If the tab/browser closes or the device loses internet, these writes stop.
