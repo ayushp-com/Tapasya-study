@@ -1578,20 +1578,42 @@ export default function Home() {
   }, [selectedTab, authReady]);
 
   // Study timer
+  // Browsers slow timers down in background tabs (to once a minute after a few minutes, or not at all
+  // when the tab is put to sleep). So the timer adds the real time that passed since the last tick,
+  // instead of adding "1" per tick, and it catches up the moment you come back to the tab.
   useEffect(() => {
     if (activeSubject === null) return;
 
-    const interval = setInterval(() => {
+    let last = Date.now();
+    let carry = 0;
+    const SLEEP_GAP = 10 * 60 * 1000; // a longer silence means the computer slept: do not count it
+
+    const tick = () => {
+      const now = Date.now();
+      const gap = now - last;
+      last = now;
+      carry += gap > SLEEP_GAP ? 1000 : Math.max(0, gap);
+      const add = Math.floor(carry / 1000);
+      if (!add) return;
+      carry -= add * 1000;
       setSubjects(current =>
         current.map(subject =>
           subject.id === activeSubject
-            ? { ...subject, seconds: subject.seconds + 1 }
+            ? { ...subject, seconds: subject.seconds + add }
             : subject
         )
       );
-    }, 1000);
+    };
 
-    return () => clearInterval(interval);
+    const interval = setInterval(tick, 1000);
+    const wake = () => { if (document.visibilityState === "visible") tick(); };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", tick);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", tick);
+    };
   }, [activeSubject]);
 
   const totalSeconds = subjects.reduce((sum, s) => sum + s.seconds, 0);

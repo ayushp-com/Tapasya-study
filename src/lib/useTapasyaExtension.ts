@@ -42,15 +42,18 @@ export function useTapasyaExtension({ ready, running, subject, startedAt }: Time
         const rows = (event.data.items ?? []).filter((row: { user_id: string }) => row.user_id === userId);
         if (!rows.length) return;
 
-        const { error } = await supabase.from("browsing_activity").upsert(rows, { onConflict: "id" });
+        let saved: { id: string; ended_at: string; blocked?: boolean }[] = rows;
+        let { error } = await supabase.from("browsing_activity").upsert(saved, { onConflict: "id" });
+        if (error && /blocked/i.test(error.message)) {
+          // The database has not been upgraded for strict mode yet. Save the rest, keep the closures for later.
+          saved = saved.filter(row => !row.blocked);
+          ({ error } = saved.length ? await supabase.from("browsing_activity").upsert(saved, { onConflict: "id" }) : { error: null });
+        }
         if (error) {
           console.warn("Could not save extension activity:", error.code, error.message);
           return;
         }
-        send({
-          type: "ACK",
-          items: rows.map((row: { id: string; ended_at: string }) => ({ id: row.id, ended_at: row.ended_at })),
-        });
+        send({ type: "ACK", items: saved.map(row => ({ id: row.id, ended_at: row.ended_at })) });
       } finally {
         saving = false;
       }

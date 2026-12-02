@@ -17,6 +17,7 @@ type Row = {
   category: Category;
   started_at: string;
   seconds: number;
+  blocked?: boolean; // a page closed by strict mode
 };
 
 type Item = { key: string; name: string; detail: string; category: Category; seconds: number };
@@ -93,7 +94,7 @@ export default function ExtensionActivity({ range, refreshKey }: Props) {
     for (let from = 0; ; from += 1000) {
       const { data, error } = await supabase
         .from("browsing_activity")
-        .select("id, subject, domain, title, channel, video_id, category, started_at, seconds")
+        .select("*")
         .eq("user_id", userId)
         .gte("started_at", start.toISOString())
         .order("started_at", { ascending: false })
@@ -129,24 +130,28 @@ export default function ExtensionActivity({ range, refreshKey }: Props) {
     else await load();
   }
 
+  // Strict mode closures are stored as zero-second rows. They are counted, not listed.
+  const timed = rows.filter(row => !row.blocked);
+  const closed = rows.length - timed.length;
+
   const total = (category: Category) =>
-    rows.reduce((sum, row) => (row.category === category ? sum + row.seconds : sum), 0);
+    timed.reduce((sum, row) => (row.category === category ? sum + row.seconds : sum), 0);
   const totals = { study: total("study"), distraction: total("distraction"), neutral: total("neutral"), away: total("away") };
   const inBrowser = totals.study + totals.distraction + totals.neutral;
   const all = inBrowser + totals.away;
   const focus = inBrowser ? Math.round((totals.study / inBrowser) * 100) : 0;
 
-  const online = rows.filter(row => row.category !== "away");
+  const online = timed.filter(row => row.category !== "away");
   const sites = group(online, row => ({
     key: `${row.domain}|${row.category}`, name: row.domain, detail: NAMES[row.category], category: row.category,
   }));
-  const studied = group(rows.filter(row => row.category === "study" && row.title), row => ({
+  const studied = group(timed.filter(row => row.category === "study" && row.title), row => ({
     key: row.video_id || `${row.domain}|${row.title}`,
     name: row.title,
     detail: [row.channel || row.domain, row.subject].filter(Boolean).join(" · "),
     category: row.category,
   }));
-  const distractions = group(rows.filter(row => row.category === "distraction"), row => ({
+  const distractions = group(timed.filter(row => row.category === "distraction"), row => ({
     key: row.video_id || row.domain,
     name: row.title || row.domain,
     detail: row.title ? row.channel || row.domain : "While your timer was running",
@@ -182,6 +187,10 @@ export default function ExtensionActivity({ range, refreshKey }: Props) {
               <div>
                 <p className="tx-muted">Focus score</p>
                 <strong>{inBrowser ? `${focus}%` : "–"}</strong>
+              </div>
+              <div className="is-distraction">
+                <p className="tx-muted"><i /> Closed by strict mode</p>
+                <strong>{closed}</strong>
               </div>
             </div>
             <div className="tx-split" aria-hidden="true">
