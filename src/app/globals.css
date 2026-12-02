@@ -77,3 +77,8 @@ html.light header {
 html.light [class*="border-gray"] {
   border-color: #e5e5e5 !important;
 }
+
+/* DARK MODE: cards ke andar doodles na dikhein (Brave/Chrome/Safari sab mein) */
+.tapasya-theme:not([data-theme="light"]) :is(.tm-card, .tp-card, .gp-card, .wp-card) {
+  background-color: rgba(18, 18, 20, 0.9);
+}
