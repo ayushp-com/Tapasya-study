@@ -3,42 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, CalendarDays, ChartNoAxesColumn, ChevronLeft, ChevronRight, Copy,
-  Crown, House, Loader2, LogOut, Megaphone, MessageCircle, RefreshCw, Send,
-  Settings, Share2, Smile, Trash2, UserPlus, X,
+  Crown, House, LogOut, Megaphone, MessageCircle, RefreshCw,
+  Settings, Share2, Trash2, UserPlus,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
   Avatar, StudyLamp, dayStart, formatStudyTime, isLive, localDay, secondsBetween, shiftDay, tint,
-  type Group, type GroupMessage, type Member, type StudySession,
+  type Group, type Member, type StudySession,
 } from "./shared";
-
-// A small, hand-picked static sticker pack for Tapasya.
-// Sticker messages are stored as a marker in the existing content column,
-// so this works with the current group_messages table (no migration needed).
-const CHAT_STICKERS = [
-  { id: "focus", emoji: "🎯", label: "Locked in" },
-  { id: "books", emoji: "📚", label: "Book stack" },
-  { id: "coffee", emoji: "☕", label: "Coffee break" },
-  { id: "fire", emoji: "🔥", label: "On fire" },
-  { id: "brain", emoji: "🧠", label: "Big brain" },
-  { id: "rocket", emoji: "🚀", label: "Let's go" },
-  { id: "trophy", emoji: "🏆", label: "W moment" },
-  { id: "muscle", emoji: "💪", label: "You got this" },
-  { id: "owl", emoji: "🦉", label: "Night owl" },
-  { id: "sleep", emoji: "😴", label: "Need sleep" },
-  { id: "mindblown", emoji: "🤯", label: "Mind blown" },
-  { id: "salute", emoji: "🫡", label: "Respect" },
-  { id: "love", emoji: "🫶", label: "Good vibes" },
-  { id: "cry", emoji: "🥲", label: "Pain" },
-  { id: "check", emoji: "✅", label: "Done" },
-  { id: "clap", emoji: "👏", label: "Well done" },
-];
-
-const STICKER_PREFIX = "[[tapasya-sticker:";
-const getSticker = (content: string) => {
-  const match = content.match(/^\[\[tapasya-sticker:([a-z0-9_-]+)\]\]$/);
-  return match ? CHAT_STICKERS.find(sticker => sticker.id === match[1]) ?? null : null;
-};
+import GroupChat from "./GroupChat";
 
 const supabase = createClient();
 
@@ -70,13 +43,7 @@ export default function GroupRoom({
   const [now, setNow] = useState(() => Date.now());
   const [date, setDate] = useState(() => localDay(new Date()));
   const [range, setRange] = useState<Range>("today");
-
-  const [messages, setMessages] = useState<GroupMessage[]>([]);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [showStickers, setShowStickers] = useState(false);
-  const [chatError, setChatError] = useState("");
-  const chatRef = useRef<HTMLDivElement>(null);
+  const [unread, setUnread] = useState(0);
 
   const isOwner = group.created_by === userId;
 
@@ -151,95 +118,6 @@ export default function GroupRoom({
     };
   }, [group.id, memberKey, loadSessions]);
 
-  const loadMessages = useCallback(async () => {
-    const { data, error } = await supabase
-      .from("group_messages")
-      .select("id, group_id, user_id, content, created_at")
-      .eq("group_id", group.id)
-      .order("created_at", { ascending: false })
-      .limit(150);
-
-    if (error) {
-      setChatError(error.message);
-      return;
-    }
-
-    const rows = data ?? [];
-    const ids = [...new Set(rows.map((row: any) => row.user_id))];
-    const names: Record<string, string> = {};
-
-    if (ids.length) {
-      const { data: profiles, error: profileError } = await supabase
-        .from("profiles")
-        .select("id, username")
-        .in("id", ids);
-
-      if (profileError) {
-        setChatError(profileError.message);
-        return;
-      }
-      for (const profile of profiles ?? []) names[profile.id] = profile.username ?? "student";
-    }
-
-    setMessages(rows.slice().reverse().map((row: any) => ({ ...row, username: names[row.user_id] ?? "student" })));
-    setChatError("");
-  }, [group.id]);
-
-  useEffect(() => {
-    if (!isMember || tab !== "chat") return;
-    loadMessages();
-
-    const channel = supabase
-      .channel(`group-chat-${group.id}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "group_messages", filter: `group_id=eq.${group.id}` },
-        () => loadMessages()
-      )
-      .subscribe();
-    const fallback = window.setInterval(loadMessages, 8000);
-
-    return () => {
-      window.clearInterval(fallback);
-      supabase.removeChannel(channel);
-    };
-  }, [group.id, isMember, tab, loadMessages]);
-
-  // Jump to the newest message when chat opens or a new one arrives
-  const lastMessageId = messages[messages.length - 1]?.id;
-  useEffect(() => {
-    const box = chatRef.current;
-    if (box) box.scrollTop = box.scrollHeight;
-  }, [lastMessageId, tab, showStickers]);
-
-  async function send(content: string) {
-    if (!content || !userId || sending) return false;
-    setSending(true);
-    setChatError("");
-
-    const { error } = await supabase.from("group_messages").insert({
-      group_id: group.id,
-      user_id: userId,
-      content,
-    });
-
-    if (error) setChatError(error.message);
-    else await loadMessages();
-
-    setSending(false);
-    return !error;
-  }
-
-  async function sendMessage(e: React.FormEvent) {
-    e.preventDefault();
-    const content = draft.trim();
-    if (await send(content)) setDraft(current => (current.trim() === content ? "" : current));
-  }
-
-  async function sendSticker(id: string) {
-    if (await send(`${STICKER_PREFIX}${id}]]`)) setShowStickers(false);
-  }
-
   function shareInvite() {
     const code = group.invite_code;
     if (!code) return;
@@ -268,6 +146,8 @@ export default function GroupRoom({
   })).sort((a, b) => Number(b.studying) - Number(a.studying) || b.seconds - a.seconds);
 
   const studyingCount = live.filter(m => m.studying).length;
+  // Primitive string, so the memoised chat only re-renders when this really changes
+  const studyingKey = live.filter(m => m.studying).map(m => m.user_id).sort().join(",");
   const groupToday = live.reduce((sum, m) => sum + m.seconds, 0);
   const goalDone = live.filter(m => m.seconds >= goalSeconds).length;
 
@@ -324,6 +204,9 @@ export default function GroupRoom({
           <button key={id} type="button" className={view === id ? "is-active" : ""} aria-current={view === id ? "page" : undefined} onClick={() => setTab(id)}>
             <Icon size={16} />
             <span>{label}</span>
+            {id === "chat" && unread > 0 && view !== "chat" && (
+              <em className="gp-dot" aria-label={`${unread} unread messages`}>{unread > 9 ? "9+" : unread}</em>
+            )}
           </button>
         ))}
       </nav>
@@ -419,56 +302,20 @@ export default function GroupRoom({
         </>
       )}
 
-      {view === "chat" && (
-        <div className="gp-card gp-chat">
-          <div className="gp-bar">
-            <p className="gp-sub">Messages are visible to group members</p>
-            <button type="button" className="gp-icon" onClick={loadMessages} aria-label="Refresh chat"><RefreshCw size={14} /></button>
-          </div>
-          {chatError && <p className="gp-alert">{chatError}</p>}
-
-          <div className="gp-messages" ref={chatRef}>
-            {messages.map(message => {
-              const sticker = getSticker(message.content);
-              const mine = message.user_id === userId;
-              return (
-                <div key={message.id} className={`gp-msg ${mine ? "is-mine" : ""}`}>
-                  {!mine && <Avatar name={message.username} />}
-                  <div className={`gp-bubble ${sticker ? "is-sticker" : ""}`}>
-                    {!mine && <p className="gp-from">@{message.username}</p>}
-                    {sticker
-                      ? <span role="img" aria-label={sticker.label} className="gp-sticker">{sticker.emoji}</span>
-                      : <p className="gp-text">{message.content}</p>}
-                    <p className="gp-stamp">
-                      {new Date(message.created_at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
-            {!messages.length && <p className="gp-blank">No messages yet. Say hello 👋</p>}
-          </div>
-
-          {showStickers && (
-            <div className="gp-stickers">
-              {CHAT_STICKERS.map(sticker => (
-                <button key={sticker.id} type="button" disabled={sending} onClick={() => sendSticker(sticker.id)} title={sticker.label}>
-                  <span>{sticker.emoji}</span>
-                  <small>{sticker.label}</small>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <form onSubmit={sendMessage} className="gp-compose">
-            <button type="button" className="gp-icon gp-big" onClick={() => setShowStickers(v => !v)} aria-label={showStickers ? "Close stickers" : "Open stickers"} aria-expanded={showStickers}>
-              {showStickers ? <X size={18} /> : <Smile size={18} />}
-            </button>
-            <input className="gp-input gp-grow" value={draft} onChange={e => setDraft(e.target.value)} maxLength={1000} placeholder="Write a message..." aria-label="Message" />
-            <button type="submit" className="gp-primary gp-big" disabled={!draft.trim() || sending} aria-label="Send message">
-              {sending ? <Loader2 size={16} className="gp-spin" /> : <Send size={16} />}
-            </button>
-          </form>
+      {/* Stays mounted (just hidden) so unread count, typing and presence keep working on other tabs */}
+      {isMember && userId && (
+        <div hidden={view !== "chat"}>
+          <GroupChat
+            groupId={group.id}
+            userId={userId}
+            isOwner={isOwner}
+            active={view === "chat"}
+            members={members}
+            studyingKey={studyingKey}
+            pinnedId={group.pinned_message_id ?? null}
+            onUnread={setUnread}
+            onRefreshGroup={onRefresh}
+          />
         </div>
       )}
 

@@ -290,3 +290,82 @@ textarea.gp-input { height: auto; padding: 10px 12px; resize: none; }
 @media (prefers-reduced-motion: reduce) {
   .gp * { animation: none !important; transition: none !important; }
 }
+
+/* ===== Chat v2 â€” APPEND this block to the end of groups.css (before the @media blocks is also fine) ===== */
+
+.gp-tabs button { position: relative; }
+.gp-dot { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 9.5px; font-style: normal; font-weight: 700; line-height: 16px; text-align: center; }
+
+.gp-msgs-wrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.gp-messages { overscroll-behavior: contain; }
+
+.gp-more { flex-shrink: 0; align-self: center; height: 30px; padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.gp-more:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
+
+.gp-day { display: flex; flex-shrink: 0; justify-content: center; margin: 6px 0 2px; }
+.gp-day span { padding: 3px 12px; border-radius: 99px; background: var(--soft); color: var(--muted); font-size: 10.5px; font-weight: 650; }
+
+.gp-msg.is-grouped { margin-top: -6px; }
+.gp-av-wrap { position: relative; display: flex; flex-shrink: 0; }
+.gp-av-live { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border: 2px solid var(--solid); border-radius: 50%; background: var(--green); }
+.gp-avatar-gap { width: 32px; flex-shrink: 0; }
+
+.gp-msg-body { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; max-width: min(78%, 520px); }
+.is-mine .gp-msg-body { align-items: flex-end; }
+.gp-msg-body .gp-bubble { max-width: 100%; cursor: pointer; }
+.gp-msg-body .gp-bubble:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gp-msg.is-flash .gp-bubble { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gp-bubble.is-sending { opacity: .65; }
+.gp-bubble.is-failed { box-shadow: 0 0 0 1.5px var(--red); }
+
+.gp-failed { display: flex; align-items: center; gap: 10px; color: var(--red); font-size: 11px; }
+.gp-failed button { color: var(--accent-text); font-size: 11px; font-weight: 650; }
+
+.gp-quote { display: flex; flex-direction: column; gap: 1px; width: 100%; margin-bottom: 5px; padding: 4px 8px; border-left: 3px solid var(--accent); border-radius: 6px; background: color-mix(in srgb, currentColor 10%, transparent); color: inherit; font-size: 11px; text-align: left; }
+.gp-quote strong { color: var(--accent-text); font-size: 10.5px; }
+.is-mine .gp-quote strong { color: #fff; }
+.gp-quote span { overflow: hidden; opacity: .85; text-overflow: ellipsis; white-space: nowrap; }
+
+.gp-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+.gp-mention { color: var(--accent-text); font-weight: 650; }
+.is-mine .gp-mention { color: #fff; text-decoration: underline; }
+.gp-mention.is-me { padding: 0 4px; border-radius: 5px; background: rgba(255, 118, 40, .22); }
+
+.gp-reacts { display: flex; flex-wrap: wrap; gap: 4px; }
+.gp-reacts button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 99px; background: var(--soft); color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.gp-reacts button span { font-size: 13px; }
+.gp-reacts button.is-mine { border-color: var(--accent); background: rgba(255, 118, 40, .14); color: var(--accent-text); }
+
+.gp-tray { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--solid); box-shadow: var(--shadow); }
+.gp-quick { display: flex; gap: 2px; }
+.gp-quick button { width: 34px; height: 34px; border-radius: 10px; font-size: 19px; }
+.gp-quick button:hover { background: var(--soft); }
+.gp-tray-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.gp-tray-actions button { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border-radius: 9px; background: var(--soft); color: var(--text); font-size: 11.5px; font-weight: 600; }
+.gp-tray-actions button:hover { color: var(--accent-text); }
+.gp-tray-actions button.is-danger, .gp-tray-actions button.is-danger:hover { color: var(--red); }
+
+.gp-pinned { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); font-size: 12px; }
+.gp-pinned > button:first-child { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; color: var(--text); text-align: left; }
+.gp-pinned > button:first-child svg { flex-shrink: 0; color: var(--accent); }
+.gp-pinned span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-pinned strong { color: var(--accent-text); }
+
+.gp-jump { position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--solid); box-shadow: var(--shadow); color: var(--text); font-size: 11.5px; font-weight: 650; }
+.gp-jump b { min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 10.5px; text-align: center; }
+
+.gp-typing { flex-shrink: 0; padding: 0 4px; color: var(--muted); font-size: 11px; font-style: italic; }
+
+.gp-ctx { display: flex; flex-shrink: 0; align-items: center; gap: 8px; padding: 6px 10px; border-left: 3px solid var(--accent); border-radius: 8px; background: var(--soft); color: var(--muted); font-size: 11.5px; }
+.gp-ctx span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-ctx strong { color: var(--accent-text); }
+.gp-ctx button { display: flex; color: var(--muted); }
+
+.gp-mentions { display: flex; flex-shrink: 0; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--solid); }
+.gp-mentions button { display: flex; align-items: center; gap: 8px; padding: 7px 10px; color: var(--text); font-size: 12px; text-align: left; }
+.gp-mentions button:hover { background: var(--soft); }
+
+.gp-compose { align-items: flex-end; }
+.gp-compose textarea.gp-input { min-height: 44px; max-height: 120px; padding: 11px 12px; overflow-y: auto; line-height: 1.4; resize: none; }
+.gp-count { flex-shrink: 0; color: var(--muted); font-size: 10.5px; text-align: right; }
+.gp-count.is-near { color: var(--red); }

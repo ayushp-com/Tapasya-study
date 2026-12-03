@@ -13,6 +13,7 @@ export type Group = {
   invite_code: string | null;
   created_by: string;
   created_at: string;
+  pinned_message_id?: string | null;
 };
 
 export type Member = {
