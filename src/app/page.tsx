@@ -1195,65 +1195,96 @@ export default function Home() {
     startedAt: activeSessionStartedAt,
   });
 
-  // Refresh the heartbeat while this focus timer is running.
-  // If the tab/browser closes or the device loses internet, these writes stop.
-  // A Supabase cron job (added by the SQL migration) closes rows that go stale.
+  // Keep the World session alive while this focus timer is running.
+  // - Sends a heartbeat every 30 s, and straight away when the tab becomes visible / the network is back.
+  // - Never waits forever: a hung request must not block the next heartbeats.
+  // - If the stale-session job closed our row while the timer kept running (short gap only),
+  //   the row is re-opened so Timer, World and Live room agree again.
   useEffect(() => {
-    if (!authReady || activeSubject === null) return;
+    if (!authReady || activeSubject === null || !activeSessionStartedAt) return;
 
     let disposed = false;
-    let heartbeatInFlight = false;
+    let inFlightSince = 0;                       // 0 = no heartbeat running
+    const REQUEST_TIMEOUT_MS = 15_000;
+    const MAX_REOPEN_GAP_MS = 10 * 60 * 1000;    // same idea as SLEEP_GAP in the study timer: a longer silence is not study time
+
+    const withTimeout = <T,>(work: PromiseLike<T>) =>
+      Promise.race([
+        Promise.resolve(work),
+        new Promise<never>((_, reject) => {
+          window.setTimeout(() => reject(new Error("heartbeat request timed out")), REQUEST_TIMEOUT_MS);
+        }),
+      ]);
 
     const sendHeartbeat = async () => {
-      if (disposed || heartbeatInFlight) return;
-      heartbeatInFlight = true;
+      if (disposed) return;
+      // a previous heartbeat is still running, unless it has clearly hung
+      if (inFlightSince && Date.now() - inFlightSince < REQUEST_TIMEOUT_MS + 5_000) return;
+      inFlightSince = Date.now();
 
       try {
-        const { data: authData, error: authError } = await supabase.auth.getUser();
-        if (authError || !authData.user || disposed) {
-          if (authError) console.error("Could not authenticate study heartbeat:", authError);
+        // getSession reads the saved session (no network call), so it cannot hang on a bad connection
+        const { data: sessionData, error: sessionError } = await withTimeout(supabase.auth.getSession());
+        const userId = sessionData.session?.user.id;
+        if (sessionError || !userId || disposed) {
+          if (sessionError) console.error("Could not read session for study heartbeat:", sessionError);
           return;
         }
 
         const heartbeatAt = new Date().toISOString();
-        const userId = authData.user.id;
 
-        const [globalResult, groupResult] = await Promise.all([
+        const [globalResult, groupResult] = await withTimeout(Promise.all([
           supabase
             .from("global_study_sessions")
             .update({ last_heartbeat_at: heartbeatAt })
             .eq("user_id", userId)
-            .is("ended_at", null),
+            .is("ended_at", null)
+            .select("user_id"),
           supabase
             .from("study_sessions")
             .update({ last_heartbeat_at: heartbeatAt })
             .eq("user_id", userId)
             .is("ended_at", null),
-        ]);
+        ]));
 
-        if (globalResult.error) {
-          console.error("Could not send World session heartbeat:", globalResult.error);
-        }
-        if (groupResult.error) {
-          console.error("Could not send group session heartbeat:", groupResult.error);
+        if (globalResult.error) console.error("Could not send World session heartbeat:", globalResult.error);
+        if (groupResult.error) console.error("Could not send group session heartbeat:", groupResult.error);
+
+        // No open row, but the timer is still running: the stale job closed it. Re-open it.
+        if (!globalResult.error && (globalResult.data?.length ?? 0) === 0 && !disposed) {
+          const { error: reopenError } = await withTimeout(
+            supabase
+              .from("global_study_sessions")
+              .update({ ended_at: null, end_type: null, last_heartbeat_at: heartbeatAt })
+              .eq("user_id", userId)
+              .eq("started_at", activeSessionStartedAt)
+              .eq("end_type", "unexpected")      // never re-open a session that was stopped on purpose
+              .gte("ended_at", new Date(Date.now() - MAX_REOPEN_GAP_MS).toISOString())
+          );
+          if (reopenError) console.error("Could not re-open World session:", reopenError);
         }
       } catch (heartbeatError) {
         console.error("Study session heartbeat failed:", heartbeatError);
       } finally {
-        heartbeatInFlight = false;
+        inFlightSince = 0;
       }
     };
 
     // Send one immediately, then every 30 seconds.
     void sendHeartbeat();
     const interval = window.setInterval(() => { void sendHeartbeat(); }, 30_000);
+    const handleWake = () => { if (document.visibilityState === "visible") void sendHeartbeat(); };
     const handleOnline = () => { void sendHeartbeat(); };
 
+    document.addEventListener("visibilitychange", handleWake);
+    window.addEventListener("focus", handleWake);
     window.addEventListener("online", handleOnline);
 
     return () => {
       disposed = true;
       window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleWake);
+      window.removeEventListener("focus", handleWake);
       window.removeEventListener("online", handleOnline);
     };
   }, [authReady, activeSubject, activeSessionStartedAt]);
