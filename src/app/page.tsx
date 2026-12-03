@@ -20,6 +20,7 @@ import { useTapasyaExtension } from "@/lib/useTapasyaExtension";
 import ExtensionActivity from "@/components/analysis/ExtensionActivity";
 import WorldView from "@/components/world/WorldView";
 import TimerView from "@/components/timer/TimerView";
+import { overlapMs } from "@/lib/sessionTime";
 
 type Subject = {
   id: number;
@@ -44,6 +45,7 @@ type WorldStudySession = {
   subject_name: string;
   started_at: string;
   ended_at: string | null;
+  last_heartbeat_at?: string | null;
 };
 
 const supabase = createClient();
@@ -1244,7 +1246,8 @@ export default function Home() {
             .from("study_sessions")
             .update({ last_heartbeat_at: heartbeatAt })
             .eq("user_id", userId)
-            .is("ended_at", null),
+            .is("ended_at", null)
+            .select("user_id"),
         ]));
 
         if (globalResult.error) console.error("Could not send World session heartbeat:", globalResult.error);
@@ -1262,6 +1265,20 @@ export default function Home() {
               .gte("ended_at", new Date(Date.now() - MAX_REOPEN_GAP_MS).toISOString())
           );
           if (reopenError) console.error("Could not re-open World session:", reopenError);
+        }
+
+        // Same for the group (Rankings / Attendance) row
+        if (!groupResult.error && (groupResult.data?.length ?? 0) === 0 && !disposed) {
+          const { error: groupReopenError } = await withTimeout(
+            supabase
+              .from("study_sessions")
+              .update({ ended_at: null, end_type: null, last_heartbeat_at: heartbeatAt })
+              .eq("user_id", userId)
+              .eq("started_at", activeSessionStartedAt)
+              .eq("end_type", "unexpected")
+              .gte("ended_at", new Date(Date.now() - MAX_REOPEN_GAP_MS).toISOString())
+          );
+          if (groupReopenError) console.error("Could not re-open group session:", groupReopenError);
         }
       } catch (heartbeatError) {
         console.error("Study session heartbeat failed:", heartbeatError);
@@ -1460,9 +1477,11 @@ export default function Home() {
       todayStart.setHours(0, 0, 0, 0);
       const { data, error } = await supabase
         .from("global_study_sessions")
-        .select("id, user_id, username, subject_name, started_at, ended_at")
+        .select("id, user_id, username, subject_name, started_at, ended_at, last_heartbeat_at")
         .eq("user_id", authData.user.id)
-        .gte("started_at", todayStart.toISOString())
+        .lt("started_at", new Date(todayStart.getTime() + 24 * 60 * 60 * 1000).toISOString())
+        // include a session that began before midnight and is still running / ended today
+        .or(`ended_at.is.null,ended_at.gte.${todayStart.toISOString()}`)
         .order("started_at", { ascending: true })
         .limit(2000);
 
@@ -1512,7 +1531,7 @@ export default function Home() {
 
       const { data, error } = await supabase
         .from("global_study_sessions")
-        .select("id, user_id, username, subject_name, started_at, ended_at")
+        .select("id, user_id, username, subject_name, started_at, ended_at, last_heartbeat_at")
         .order("started_at", { ascending: false })
         .limit(500);
 
@@ -1649,11 +1668,12 @@ export default function Home() {
 
   const totalSeconds = subjects.reduce((sum, s) => sum + s.seconds, 0);
 
-  // Match World: sum today's global sessions, using the current time for open sessions.
-  const dailySubjectSeconds = todayStudySessions.reduce((totals, session) => {
-    const startedAt = new Date(session.started_at).getTime();
-    const endedAt = session.ended_at ? new Date(session.ended_at).getTime() : dailyNow;
-    const seconds = Math.max(0, Math.floor((Math.min(endedAt, dailyNow) - startedAt) / 1000));
+  const dayStartMs = (() => { const d = new Date(dailyNow); d.setHours(0, 0, 0, 0); return d.getTime(); })();
+const dailySubjectSeconds = todayStudySessions.reduce((totals, session) => {
+  // dailyNow is 0 until the page has mounted, so show 0 on the first render
+  const seconds = dailyNow
+    ? Math.floor(overlapMs(session, dayStartMs, dayStartMs + 24 * 60 * 60 * 1000, dailyNow) / 1000)
+    : 0;
     const key = (session.subject_name || "Study session").trim().toLowerCase();
     totals[key] = (totals[key] || 0) + seconds;
     return totals;
@@ -1708,7 +1728,7 @@ export default function Home() {
         await navigator.share({
           files: [file],
           title: "My Tapasya study card",
-          text: `I studied ${formatTime(totalSeconds)} on Tapasya!`,
+          text: `I studied ${formatTime(dailyTotalSeconds)} on Tapasya!`,
         });
       } else {
         downloadBlob(blob);

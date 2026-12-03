@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Clock3, Crown, Flame, Search, Users } from "lucide-react";
 import "./world.css";
+import { isSessionLive, sessionEndMs } from "@/lib/sessionTime";
 
 export type WorldSession = {
   id: string;
@@ -11,6 +12,7 @@ export type WorldSession = {
   subject_name: string;
   started_at: string;
   ended_at: string | null;
+  last_heartbeat_at?: string | null;
 };
 
 type Props = {
@@ -30,14 +32,11 @@ type Student = {
   subject: string;
 };
 
-// A timer left open longer than this was almost certainly never stopped
-const STALE_MS = 24 * 60 * 60 * 1000;
-
 const clock = (total: number) =>
   `${Math.floor(total / 3600)}:${String(Math.floor((total % 3600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 
-const isLive = (s: WorldSession, now: number) =>
-  s.ended_at === null && now - new Date(s.started_at).getTime() < STALE_MS;
+// Live = open row with a fresh heartbeat (ghost sessions are not live)
+const isLive = isSessionLive;
 
 // One row per student, counting only the time that falls inside [from, to)
 function rank(sessions: WorldSession[], from: number, to: number, now: number): Student[] {
@@ -45,10 +44,9 @@ function rank(sessions: WorldSession[], from: number, to: number, now: number): 
 
   for (const session of sessions) {
     const live = isLive(session, now);
-    if (session.ended_at === null && !live) continue;
 
     const started = new Date(session.started_at).getTime();
-    const ended = session.ended_at ? new Date(session.ended_at).getTime() : now;
+    const ended = Math.min(sessionEndMs(session, now), now);
     const overlap = Math.min(ended, to) - Math.max(started, from);
     const startsInside = started >= from && started < to;
     if (overlap <= 0 && !startsInside) continue;
