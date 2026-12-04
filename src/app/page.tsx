@@ -716,7 +716,7 @@ export default function Home() {
   const [menuId, setMenuId] = useState<number | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
-  const [appTheme, setAppTheme] = useState<"dark" | "light">("light");
+  const [appTheme, setAppTheme] = useState<"dark" | "light">("dark");
   const [backgroundEnabled, setBackgroundEnabled] = useState(false);
   const [themeReady, setThemeReady] = useState(false);
   const [profileUsername, setProfileUsername] = useState("");
