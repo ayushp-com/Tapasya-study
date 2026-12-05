@@ -1,110 +1,145 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Check, X, Plus, Trash2, RotateCcw } from "lucide-react";
+import {
+  Loader2, Check, X, Plus, Trash2, RotateCcw, User, GraduationCap, Target, Clock,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
 type Mode = "setup" | "edit";
 
 // Extra fields saved on a subject (like `seconds`) are preserved through the index signature
 type Subject = { id: number; name: string; color: string; targetHours: number; [key: string]: unknown };
+type SubjectTemplate = { name: string; color: string; targetHours: number };
 
-const exams = [
-  "JEE",
-  "NEET",
-  "UPSC",
-  "GATE",
-  "CAT",
-  "CUET",
-  "SSC",
-  "Banking",
-  "College / University",
-  "Other",
+// ---------- Exams (worldwide). `value` is what gets saved in profiles.exam ----------
+const EXAM_GROUPS: { label: string; exams: string[] }[] = [
+  { label: "India", exams: ["JEE", "NEET", "UPSC", "GATE", "CAT", "CUET", "SSC", "Banking", "CLAT", "CA", "Board exams (CBSE / ICSE / State)"] },
+  { label: "United States", exams: ["SAT", "ACT", "AP exams", "GRE", "GMAT", "MCAT", "LSAT", "USMLE", "NCLEX", "Bar exam", "CPA"] },
+  { label: "United Kingdom & International", exams: ["GCSE", "A-Levels", "IB Diploma", "IELTS", "TOEFL", "UCAT", "PLAB"] },
+  { label: "Other regions", exams: ["Gaokao", "Korean CSAT", "Baccalauréat", "Abitur", "Entrance exams (other)"] },
+  { label: "General", exams: ["College / University", "Language learning", "Coding / Self-study", "Other"] },
 ];
+const EXAMS = EXAM_GROUPS.flatMap((g) => g.exams);
 
 const COLORS = ["#2196F3", "#22C55E", "#FF7628", "#A78BFA", "#F59E0B", "#14B8A6", "#EC4899", "#EF4444"];
 
-const EXAM_DEFAULT_SUBJECTS: Record<string, { name: string; color: string; targetHours: number }[]> = {
-  JEE: [
-    { name: "PHYSICS", color: "#2196F3", targetHours: 1 },
-    { name: "CHEMISTRY", color: "#22C55E", targetHours: 1 },
-    { name: "MATHEMATICS", color: "#FF7628", targetHours: 2 },
-  ],
-  NEET: [
-    { name: "PHYSICS", color: "#2196F3", targetHours: 1 },
-    { name: "CHEMISTRY", color: "#22C55E", targetHours: 1 },
-    { name: "BIOLOGY", color: "#A78BFA", targetHours: 2 },
-  ],
-  UPSC: [
-    { name: "POLITY", color: "#2196F3", targetHours: 1 },
-    { name: "HISTORY", color: "#F59E0B", targetHours: 1 },
-    { name: "GEOGRAPHY", color: "#22C55E", targetHours: 1 },
-    { name: "ECONOMY", color: "#A78BFA", targetHours: 1 },
-    { name: "ENVIRONMENT", color: "#14B8A6", targetHours: 1 },
-    { name: "CURRENT AFFAIRS", color: "#EC4899", targetHours: 1 },
-  ],
-  GATE: [
-    { name: "ENGINEERING MATHEMATICS", color: "#2196F3", targetHours: 1 },
-    { name: "GENERAL APTITUDE", color: "#22C55E", targetHours: 1 },
-    { name: "CORE SUBJECT", color: "#FF7628", targetHours: 2 },
-  ],
-  CAT: [
-    { name: "QUANTITATIVE APTITUDE", color: "#2196F3", targetHours: 1 },
-    { name: "VARC", color: "#22C55E", targetHours: 1 },
-    { name: "DILR", color: "#FF7628", targetHours: 1 },
-  ],
-  CUET: [
-    { name: "LANGUAGE", color: "#2196F3", targetHours: 1 },
-    { name: "DOMAIN SUBJECTS", color: "#22C55E", targetHours: 2 },
-    { name: "GENERAL TEST", color: "#FF7628", targetHours: 1 },
-  ],
-  SSC: [
-    { name: "QUANTITATIVE APTITUDE", color: "#2196F3", targetHours: 1 },
-    { name: "REASONING", color: "#22C55E", targetHours: 1 },
-    { name: "ENGLISH", color: "#FF7628", targetHours: 1 },
-    { name: "GENERAL AWARENESS", color: "#A78BFA", targetHours: 1 },
-  ],
-  Banking: [
-    { name: "QUANTITATIVE APTITUDE", color: "#2196F3", targetHours: 1 },
-    { name: "REASONING", color: "#22C55E", targetHours: 1 },
-    { name: "ENGLISH", color: "#FF7628", targetHours: 1 },
-    { name: "BANKING AWARENESS", color: "#A78BFA", targetHours: 1 },
-  ],
-  "College / University": [
-    { name: "SUBJECT 1", color: "#2196F3", targetHours: 1 },
-    { name: "SUBJECT 2", color: "#22C55E", targetHours: 1 },
-    { name: "SUBJECT 3", color: "#FF7628", targetHours: 1 },
-  ],
-  Other: [
-    { name: "SUBJECT 1", color: "#2196F3", targetHours: 1 },
-    { name: "SUBJECT 2", color: "#22C55E", targetHours: 1 },
-    { name: "SUBJECT 3", color: "#FF7628", targetHours: 1 },
-  ],
+const t = (name: string, i: number, targetHours = 1): SubjectTemplate => ({ name, color: COLORS[i % COLORS.length], targetHours });
+const list = (names: string[], hours?: number[]) => names.map((n, i) => t(n, i, hours?.[i] ?? 1));
+
+const EXAM_DEFAULT_SUBJECTS: Record<string, SubjectTemplate[]> = {
+  JEE: list(["PHYSICS", "CHEMISTRY", "MATHEMATICS"], [1, 1, 2]),
+  NEET: list(["PHYSICS", "CHEMISTRY", "BIOLOGY"], [1, 1, 2]),
+  UPSC: list(["POLITY", "HISTORY", "GEOGRAPHY", "ECONOMY", "ENVIRONMENT", "CURRENT AFFAIRS"]),
+  GATE: list(["ENGINEERING MATHEMATICS", "GENERAL APTITUDE", "CORE SUBJECT"], [1, 1, 2]),
+  CAT: list(["QUANTITATIVE APTITUDE", "VARC", "DILR"]),
+  CUET: list(["LANGUAGE", "DOMAIN SUBJECTS", "GENERAL TEST"], [1, 2, 1]),
+  SSC: list(["QUANTITATIVE APTITUDE", "REASONING", "ENGLISH", "GENERAL AWARENESS"]),
+  Banking: list(["QUANTITATIVE APTITUDE", "REASONING", "ENGLISH", "BANKING AWARENESS"]),
+  CLAT: list(["LEGAL REASONING", "LOGICAL REASONING", "ENGLISH", "CURRENT AFFAIRS", "QUANTITATIVE"]),
+  CA: list(["ACCOUNTING", "LAW", "TAXATION", "AUDIT"]),
+  SAT: list(["MATH", "READING & WRITING"], [1, 1]),
+  ACT: list(["ENGLISH", "MATH", "READING", "SCIENCE"]),
+  GRE: list(["QUANT", "VERBAL", "WRITING"]),
+  GMAT: list(["QUANT", "VERBAL", "DATA INSIGHTS"]),
+  MCAT: list(["BIO / BIOCHEM", "CHEM / PHYSICS", "PSYCH / SOC", "CARS"]),
+  LSAT: list(["LOGICAL REASONING", "READING COMPREHENSION", "LOGIC GAMES"]),
+  IELTS: list(["LISTENING", "READING", "WRITING", "SPEAKING"]),
+  TOEFL: list(["READING", "LISTENING", "SPEAKING", "WRITING"]),
+  "A-Levels": list(["SUBJECT 1", "SUBJECT 2", "SUBJECT 3"]),
+  "IB Diploma": list(["HL SUBJECT 1", "HL SUBJECT 2", "SL SUBJECT", "THEORY OF KNOWLEDGE"]),
+  "College / University": list(["SUBJECT 1", "SUBJECT 2", "SUBJECT 3"]),
+  "Coding / Self-study": list(["DSA", "PROJECTS", "THEORY"]),
 };
+const FALLBACK_SUBJECTS = list(["SUBJECT 1", "SUBJECT 2", "SUBJECT 3"]);
 
 function getDefaultSubjects(exam: string): Subject[] {
-  return (EXAM_DEFAULT_SUBJECTS[exam] ?? EXAM_DEFAULT_SUBJECTS.Other).map((subject, index) => ({
+  return (EXAM_DEFAULT_SUBJECTS[exam] ?? FALLBACK_SUBJECTS).map((subject, index) => ({
     id: index + 1,
     ...subject,
     seconds: 0,
   }));
 }
 
+// ---------- Other option lists ----------
+const EDUCATION_LEVELS = [
+  "Middle school", "High school", "Gap year / Repeating", "Undergraduate",
+  "Postgraduate", "Working professional", "Other",
+];
+
+const COUNTRY_CODES =
+  "AF AX AL DZ AS AD AO AI AG AR AM AW AU AT AZ BS BH BD BB BY BE BZ BJ BM BT BO BA BW BR IO BN BG BF BI KH CM CA CV KY CF TD CL CN CO KM CG CD CK CR CI HR CU CW CY CZ DK DJ DM DO EC EG SV GQ ER EE SZ ET FK FO FJ FI FR GF PF GA GM GE DE GH GI GR GL GD GP GU GT GG GN GW GY HT HN HK HU IS IN ID IR IQ IE IM IL IT JM JP JE JO KZ KE KI XK KW KG LA LV LB LS LR LY LI LT LU MO MG MW MY MV ML MT MH MQ MR MU YT MX FM MD MC MN ME MS MA MZ MM NA NR NP NL NC NZ NI NE NG NU MK MP NO OM PK PW PS PA PG PY PE PH PL PT PR QA RE RO RU RW WS SM ST SA SN RS SC SL SG SX SK SI SB SO ZA KR SS ES LK SD SR SE CH SY TW TJ TZ TH TL TG TK TO TT TN TR TM TC TV UG UA AE GB US UY UZ VU VA VE VN VG VI WF YE ZM ZW".split(" ");
+
+function buildCountries(): { code: string; name: string }[] {
+  try {
+    const names = new Intl.DisplayNames(["en"], { type: "region" });
+    return COUNTRY_CODES
+      .map((code) => ({ code, name: names.of(code) ?? code }))
+      .filter((c) => c.name !== c.code)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return COUNTRY_CODES.map((code) => ({ code, name: code }));
+  }
+}
+
+function buildTimezones(): string[] {
+  try {
+    const supported = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
+    if (supported) return supported("timeZone");
+  } catch { /* fall through */ }
+  return ["UTC", "Asia/Kolkata", "Asia/Dubai", "Europe/London", "America/New_York", "America/Los_Angeles", "Australia/Sydney"];
+}
+
+function detectTimezone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; }
+}
+
+const thisYear = new Date().getFullYear();
+const EXAM_YEARS = Array.from({ length: 8 }, (_, i) => thisYear + i);
+
+// ---------- Styles ----------
 const inputClass =
-  "h-11 w-full rounded-md border border-[#303030] bg-[#191919] px-3 text-sm outline-none focus:border-[#D97736]";
+  "h-11 w-full rounded-lg border border-[#303030] bg-[#191919] px-3 text-sm outline-none transition focus:border-[#D97736] focus:ring-2 focus:ring-[#D97736]/20";
+const labelClass = "mb-2 block text-[11px] font-medium tracking-wide text-[#999999]";
+const hintClass = "mt-2 text-[10px] text-[#777777]";
+
+function Section({ icon, title, subtitle, children }: { icon: ReactNode; title: string; subtitle?: string; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-[#262626] bg-[#151515] p-5">
+      <div className="mb-4 flex items-center gap-3">
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#D97736]/10 text-[#D97736]">{icon}</span>
+        <div>
+          <h2 className="text-[14px] font-semibold text-[#ececec]">{title}</h2>
+          {subtitle && <p className="text-[11px] text-[#808080]">{subtitle}</p>}
+        </div>
+      </div>
+      <div className="space-y-4">{children}</div>
+    </section>
+  );
+}
+
+// Columns added by the profile upgrade. If the SQL migration has not been run yet, saving falls back to the core fields.
+const EXTENDED_COLUMNS = ["country", "timezone", "education_level", "exam_year"] as const;
 
 export default function ProfileForm({ mode }: { mode: Mode }) {
   const editing = mode === "edit";
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const countries = useMemo(buildCountries, []);
+  const timezones = useMemo(buildTimezones, []);
 
   const [userId, setUserId] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [username, setUsername] = useState("");
   const [originalUsername, setOriginalUsername] = useState("");
   const [exam, setExam] = useState("");
+  const [customExam, setCustomExam] = useState("");
   const [age, setAge] = useState("");
+  const [country, setCountry] = useState("");
+  const [timezone, setTimezone] = useState("");
+  const [educationLevel, setEducationLevel] = useState("");
+  const [examYear, setExamYear] = useState("");
   const [subjects, setSubjects] = useState<Subject[]>([]);
 
   const [loading, setLoading] = useState(editing);
@@ -112,6 +147,9 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+
+  const isOther = exam === "Other";
+  const savedExam = isOther ? customExam.trim() : exam;
 
   useEffect(() => {
     async function loadUser() {
@@ -133,9 +171,10 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
 
       setDisplayName(name);
 
+      // select("*") so this keeps working before the new columns exist in the database
       const { data: profile } = await supabase
         .from("profiles")
-        .select("username, exam, age, display_name, subjects")
+        .select("*")
         .eq("id", user.id)
         .maybeSingle();
 
@@ -148,14 +187,27 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
       if (profile) {
         setUsername(profile.username || "");
         setOriginalUsername(profile.username || "");
-        setExam(profile.exam || "");
+        const savedExamValue: string = profile.exam || "";
+        if (savedExamValue && !EXAMS.includes(savedExamValue)) {
+          // An exam typed in earlier that is not in the list
+          setExam("Other");
+          setCustomExam(savedExamValue);
+        } else {
+          setExam(savedExamValue);
+        }
         setAge(profile.age ? String(profile.age) : "");
         setDisplayName(profile.display_name || name);
+        setCountry(profile.country || "");
+        setTimezone(profile.timezone || detectTimezone());
+        setEducationLevel(profile.education_level || "");
+        setExamYear(profile.exam_year ? String(profile.exam_year) : "");
         if (Array.isArray(profile.subjects) && profile.subjects.length) {
           setSubjects(profile.subjects as Subject[]);
         } else if (profile.exam) {
           setSubjects(getDefaultSubjects(profile.exam));
         }
+      } else {
+        setTimezone(detectTimezone());
       }
 
       setLoading(false);
@@ -254,7 +306,12 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
     }
 
     if (!exam) {
-      setError("Please select the exam you're preparing for.");
+      setError("Please select the exam or goal you're preparing for.");
+      return;
+    }
+
+    if (isOther && savedExam.length < 2) {
+      setError("Please type what you're preparing for.");
       return;
     }
 
@@ -294,17 +351,32 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
       return;
     }
 
-    const { error: saveError } = await supabase.from("profiles").upsert(
-      {
-        id: userId,
-        username: cleanUsername,
-        display_name: displayName.trim(),
-        exam,
-        age: numericAge,
-        subjects: cleanSubjects,
-      },
-      { onConflict: "id" }
-    );
+    const core = {
+      id: userId,
+      username: cleanUsername,
+      display_name: displayName.trim(),
+      exam: savedExam,
+      age: numericAge,
+      subjects: cleanSubjects,
+    };
+    const extended = {
+      country: country || null,
+      timezone: timezone || null,
+      education_level: educationLevel || null,
+      exam_year: examYear ? Number(examYear) : null,
+    };
+
+    let { error: saveError } = await supabase.from("profiles").upsert({ ...core, ...extended }, { onConflict: "id" });
+
+    // The database has not been upgraded yet: save the core fields so the user is never blocked.
+    const missingColumn =
+      saveError &&
+      (saveError.code === "PGRST204" || saveError.code === "42703" ||
+        EXTENDED_COLUMNS.some((column) => saveError?.message?.includes(column)));
+    if (missingColumn) {
+      console.warn("Profile columns missing in the database; saved core fields only:", saveError);
+      ({ error: saveError } = await supabase.from("profiles").upsert(core, { onConflict: "id" }));
+    }
 
     setSaving(false);
 
@@ -330,120 +402,210 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
     );
   }
 
+  const initial = (displayName.trim() || username || "?").slice(0, 1).toUpperCase();
+
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[#111111] px-5 py-12 text-[#e5e5e5]">
-      <section className="w-full max-w-[420px]">
-        <p className="text-[13px] font-medium text-[#999999]">TAPASYA</p>
+    <main className="flex min-h-screen justify-center bg-[#111111] px-5 py-12 text-[#e5e5e5]">
+      <div className="w-full max-w-[560px]">
+        <p className="text-[13px] font-medium tracking-widest text-[#999999]">TAPASYA</p>
 
-        <h1 className="mt-3 text-[27px] font-semibold tracking-tight">
-          {editing ? "Edit your profile" : "Set up your profile"}
-        </h1>
-
-        <p className="mt-2 text-[13px] text-[#888888]">
-          {editing
-            ? "Update your details, exam and subjects anytime."
-            : "A few details before you start studying."}
-        </p>
-
-        <form onSubmit={handleSubmit} className="mt-9 space-y-5">
-          <div>
-            <label className="mb-2 block text-[11px] text-[#999999]">DISPLAY NAME</label>
-            <input
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              required
-              maxLength={50}
-              placeholder="Your name"
-              className={inputClass}
-            />
+        <div className="mt-4 flex items-center gap-4">
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[#D97736]/15 text-[22px] font-semibold text-[#D97736]">
+            {initial}
+          </span>
+          <div className="min-w-0">
+            <h1 className="text-[26px] font-semibold tracking-tight">
+              {editing ? "Edit your profile" : "Set up your profile"}
+            </h1>
+            <p className="truncate text-[13px] text-[#888888]">
+              {username ? `@${username}` : editing
+                ? "Update your details, exam and subjects anytime."
+                : "A few details before you start studying."}
+            </p>
           </div>
+        </div>
 
-          <div>
-            <label className="mb-2 block text-[11px] text-[#999999]">USERNAME</label>
-
-            <div className="relative">
+        <form onSubmit={handleSubmit} className="mt-8 space-y-5">
+          {/* ---------- About you ---------- */}
+          <Section icon={<User size={16} />} title="About you" subtitle="How you appear to others on Tapasya">
+            <div>
+              <label htmlFor="pf-name" className={labelClass}>DISPLAY NAME</label>
               <input
-                value={username}
-                onChange={(e) =>
-                  setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
-                }
+                id="pf-name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
                 required
-                minLength={3}
-                maxLength={20}
-                placeholder="e.g. ayush_21"
-                className={`${inputClass} pr-10`}
+                maxLength={50}
+                placeholder="Your name"
+                className={inputClass}
               />
-
-              <span className="absolute right-3 top-1/2 -translate-y-1/2">
-                {checking && <Loader2 size={16} className="animate-spin text-[#999999]" />}
-                {!checking && available === true && <Check size={17} className="text-green-500" />}
-                {!checking && available === false && <X size={17} className="text-red-500" />}
-              </span>
             </div>
 
-            <p className="mt-2 text-[10px] text-[#777777]">
-              3–20 characters. Letters, numbers and underscores only.
-            </p>
-
-            {!checking && available === true && (
-              <p className="mt-1 text-[11px] text-green-500">
-                {editing && username.trim().toLowerCase() === originalUsername.toLowerCase()
-                  ? "This is your current username"
-                  : "Username available"}
-              </p>
-            )}
-
-            {!checking && available === false && (
-              <p className="mt-1 text-[11px] text-red-400">Username is already taken or invalid</p>
-            )}
-          </div>
-
-          <div>
-            <label className="mb-2 block text-[11px] text-[#999999]">WHAT ARE YOU PREPARING FOR?</label>
-
-            <select
-              value={exam}
-              onChange={(e) => handleExamChange(e.target.value)}
-              required
-              className={`${inputClass} text-white`}
-            >
-              <option value="">Select your exam</option>
-              {exams.map((item) => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {(exam || subjects.length > 0) && (
-            <div className="rounded-md border border-[#303030] bg-[#191919] p-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-medium tracking-wide text-[#888888]">
-                  {editing ? "YOUR SUBJECTS" : "YOUR STARTER SUBJECTS"}
-                </p>
-
-                <div className="flex items-center gap-2">
-                  {editing && exam && (
-                    <button
-                      type="button"
-                      onClick={() => setSubjects(getDefaultSubjects(exam))}
-                      className="flex items-center gap-1 rounded-md border border-[#383838] px-2 py-1 text-[10px] text-[#aaaaaa] transition hover:border-[#D97736] hover:text-[#D97736]"
-                    >
-                      <RotateCcw size={11} /> Reset to {exam} defaults
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={addSubject}
-                    className="flex items-center gap-1 rounded-md bg-[#D97736] px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-[#c66b30]"
-                  >
-                    <Plus size={11} /> Add
-                  </button>
-                </div>
+            <div>
+              <label htmlFor="pf-username" className={labelClass}>USERNAME</label>
+              <div className="relative">
+                <input
+                  id="pf-username"
+                  value={username}
+                  onChange={(e) =>
+                    setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
+                  }
+                  required
+                  minLength={3}
+                  maxLength={20}
+                  placeholder="e.g. ayush_21"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className={`${inputClass} pr-10`}
+                />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2">
+                  {checking && <Loader2 size={16} className="animate-spin text-[#999999]" />}
+                  {!checking && available === true && <Check size={17} className="text-green-500" />}
+                  {!checking && available === false && <X size={17} className="text-red-500" />}
+                </span>
               </div>
 
-              <div className="mt-3 space-y-2">
+              {!checking && available === true ? (
+                <p className="mt-2 text-[11px] text-green-500">
+                  {editing && username.trim().toLowerCase() === originalUsername.toLowerCase()
+                    ? "This is your current username"
+                    : "Username available"}
+                </p>
+              ) : !checking && available === false ? (
+                <p className="mt-2 text-[11px] text-red-400">Username is already taken or invalid</p>
+              ) : (
+                <p className={hintClass}>3–20 characters. Letters, numbers and underscores only.</p>
+              )}
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-[1fr_120px]">
+              <div>
+                <label htmlFor="pf-country" className={labelClass}>COUNTRY</label>
+                <select
+                  id="pf-country"
+                  value={country}
+                  onChange={(e) => setCountry(e.target.value)}
+                  className={`${inputClass} text-white`}
+                >
+                  <option value="">Select your country</option>
+                  {countries.map((c) => (
+                    <option key={c.code} value={c.code}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="pf-age" className={labelClass}>AGE</label>
+                <input
+                  id="pf-age"
+                  type="number"
+                  inputMode="numeric"
+                  value={age}
+                  onChange={(e) => setAge(e.target.value)}
+                  min={13}
+                  max={100}
+                  required
+                  placeholder="Age"
+                  className={inputClass}
+                />
+              </div>
+            </div>
+          </Section>
+
+          {/* ---------- Preparation ---------- */}
+          <Section icon={<GraduationCap size={16} />} title="What you're studying for" subtitle="We use this to suggest starter subjects">
+            <div>
+              <label htmlFor="pf-exam" className={labelClass}>EXAM OR GOAL</label>
+              <select
+                id="pf-exam"
+                value={exam}
+                onChange={(e) => handleExamChange(e.target.value)}
+                required
+                className={`${inputClass} text-white`}
+              >
+                <option value="">Select your exam or goal</option>
+                {EXAM_GROUPS.map((group) => (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.exams.map((item) => (
+                      <option key={item} value={item}>{item}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+
+              {isOther && (
+                <input
+                  value={customExam}
+                  onChange={(e) => setCustomExam(e.target.value)}
+                  maxLength={40}
+                  placeholder="Type your exam or goal"
+                  aria-label="Your exam or goal"
+                  className={`${inputClass} mt-3`}
+                />
+              )}
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="pf-level" className={labelClass}>EDUCATION LEVEL</label>
+                <select
+                  id="pf-level"
+                  value={educationLevel}
+                  onChange={(e) => setEducationLevel(e.target.value)}
+                  className={`${inputClass} text-white`}
+                >
+                  <option value="">Select (optional)</option>
+                  {EDUCATION_LEVELS.map((level) => (
+                    <option key={level} value={level}>{level}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="pf-year" className={labelClass}>TARGET YEAR</label>
+                <select
+                  id="pf-year"
+                  value={examYear}
+                  onChange={(e) => setExamYear(e.target.value)}
+                  className={`${inputClass} text-white`}
+                >
+                  <option value="">Not sure / No date</option>
+                  {EXAM_YEARS.map((year) => (
+                    <option key={year} value={year}>{year}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </Section>
+
+          {/* ---------- Subjects ---------- */}
+          {(exam || subjects.length > 0) && (
+            <Section
+              icon={<Target size={16} />}
+              title={editing ? "Your subjects" : "Your starter subjects"}
+              subtitle="Set a daily target in hours for each subject"
+            >
+              <div className="flex items-center justify-end gap-2">
+                {editing && exam && (
+                  <button
+                    type="button"
+                    onClick={() => setSubjects(getDefaultSubjects(exam))}
+                    className="flex items-center gap-1 rounded-md border border-[#383838] px-2 py-1 text-[10px] text-[#aaaaaa] transition hover:border-[#D97736] hover:text-[#D97736]"
+                  >
+                    <RotateCcw size={11} /> Reset to {savedExam || exam} defaults
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={addSubject}
+                  className="flex items-center gap-1 rounded-md bg-[#D97736] px-2.5 py-1 text-[10px] font-semibold text-white transition hover:bg-[#c66b30]"
+                >
+                  <Plus size={11} /> Add subject
+                </button>
+              </div>
+
+              <div className="space-y-2">
                 {subjects.map((subject) => (
                   <div key={subject.id} className="flex items-center gap-2">
                     <input
@@ -486,41 +648,42 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
                 ))}
 
                 {!subjects.length && (
-                  <p className="py-3 text-center text-[11px] text-[#777777]">No subjects yet. Tap Add to create one.</p>
+                  <p className="py-3 text-center text-[11px] text-[#777777]">No subjects yet. Tap Add subject to create one.</p>
                 )}
               </div>
 
-              <p className="mt-3 text-[10px] text-[#777777]">
+              <p className="text-[10px] text-[#777777]">
                 {editing
-                  ? "Set a daily target in hours for each subject. Renaming a subject starts it fresh: time already logged stays under the old name."
+                  ? "Renaming a subject starts it fresh: time already logged stays under the old name."
                   : "You can add, rename or remove subjects anytime from your profile."}
               </p>
-            </div>
+            </Section>
           )}
 
-          <div>
-            <label className="mb-2 block text-[11px] text-[#999999]">AGE</label>
+          {/* ---------- Time zone ---------- */}
+          <Section icon={<Clock size={16} />} title="Time zone" subtitle="Detected automatically. Change it if it looks wrong">
+            <select
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value)}
+              aria-label="Time zone"
+              className={`${inputClass} text-white`}
+            >
+              {timezone && !timezones.includes(timezone) && <option value={timezone}>{timezone}</option>}
+              {!timezone && <option value="">Select your time zone</option>}
+              {timezones.map((zone) => (
+                <option key={zone} value={zone}>{zone.replace(/_/g, " ")}</option>
+              ))}
+            </select>
+          </Section>
 
-            <input
-              type="number"
-              value={age}
-              onChange={(e) => setAge(e.target.value)}
-              min={13}
-              max={100}
-              required
-              placeholder="Enter your age"
-              className={inputClass}
-            />
-          </div>
-
-          {error && <p className="rounded-md bg-red-500/10 p-3 text-[12px] text-red-400">{error}</p>}
+          {error && <p role="alert" className="rounded-lg bg-red-500/10 p-3 text-[12px] text-red-400">{error}</p>}
 
           <div className="flex gap-3">
             {editing && (
               <button
                 type="button"
                 onClick={() => router.back()}
-                className="h-11 rounded-md border border-[#303030] px-5 text-sm text-[#cccccc] transition hover:border-[#555555]"
+                className="h-11 rounded-lg border border-[#303030] px-5 text-sm text-[#cccccc] transition hover:border-[#555555]"
               >
                 Cancel
               </button>
@@ -528,7 +691,7 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
             <button
               type="submit"
               disabled={saving || checking || available !== true}
-              className="flex h-11 flex-1 items-center justify-center gap-2 rounded-md bg-[#D97736] text-sm font-semibold text-white transition hover:bg-[#c66b30] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-11 flex-1 items-center justify-center gap-2 rounded-lg bg-[#D97736] text-sm font-semibold text-white transition hover:bg-[#c66b30] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {saving && <Loader2 size={16} className="animate-spin" />}
               {editing ? "Save changes" : "Complete profile"}
@@ -541,7 +704,7 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
             You can update your profile details later.
           </p>
         )}
-      </section>
+      </div>
     </main>
   );
 }
