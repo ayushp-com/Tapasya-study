@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Clock3, Crown, Flame, Search, Users } from "lucide-react";
 import "./world.css";
-import { isSessionLive, sessionEndMs } from "@/lib/sessionTime";
+import { browserZone, isSessionLive, sessionEndMs, timeInZone, zonedDayBounds } from "@/lib/sessionTime";
 
 export type WorldSession = {
   id: string;
@@ -21,6 +21,10 @@ type Props = {
   error: string;
   now: number;
   myUsername: string;
+  /** user_id -> IANA time zone from their profile (missing = unknown) */
+  timezones?: Record<string, string>;
+  /** the viewer's own saved time zone */
+  myTimezone?: string;
 };
 
 type Student = {
@@ -30,6 +34,7 @@ type Student = {
   live: boolean;
   latest: number;
   subject: string;
+  tz: string;
 };
 
 const clock = (total: number) =>
@@ -38,11 +43,15 @@ const clock = (total: number) =>
 // Live = open row with a fresh heartbeat (ghost sessions are not live)
 const isLive = isSessionLive;
 
-// One row per student, counting only the time that falls inside [from, to)
-function rank(sessions: WorldSession[], from: number, to: number, now: number): Student[] {
+type Range = { from: number; to: number };
+
+// One row per student, counting only the time that falls inside THEIR [from, to):
+// every student's "today" starts at midnight in their own time zone.
+function rank(sessions: WorldSession[], rangeFor: (userId: string) => Range, now: number, timezones: Record<string, string>): Student[] {
   const students = new Map<string, Student>();
 
   for (const session of sessions) {
+    const { from, to } = rangeFor(session.user_id);
     const live = isLive(session, now);
 
     const started = new Date(session.started_at).getTime();
@@ -53,6 +62,7 @@ function rank(sessions: WorldSession[], from: number, to: number, now: number): 
 
     const student = students.get(session.user_id) ?? {
       id: session.user_id, username: "student", seconds: 0, live: false, latest: 0, subject: "Study session",
+      tz: timezones[session.user_id] ?? "",
     };
     student.seconds += Math.max(0, Math.floor(overlap / 1000));
     student.live ||= live && to > now;
@@ -73,21 +83,28 @@ const Avatar = ({ student }: { student: Student }) => (
   </span>
 );
 
-export default function WorldView({ sessions, loading, error, now, myUsername }: Props) {
+export default function WorldView({ sessions, loading, error, now, myUsername, timezones = {}, myTimezone = "" }: Props) {
   const [period, setPeriod] = useState<"today" | "yesterday">("today");
   const [search, setSearch] = useState("");
 
   // The clock is set after the page mounts
   if (!now) return null;
 
-  const midnight = new Date(now);
-  midnight.setHours(0, 0, 0, 0);
-  const todayStart = midnight.getTime();
-  const previous = new Date(midnight);
-  previous.setDate(previous.getDate() - 1);
+  // The viewer's own zone is the fallback for students who have not saved one
+  const viewerZone = myTimezone || browserZone();
+  const boundsCache = new Map<string, ReturnType<typeof zonedDayBounds>>();
+  const boundsFor = (userId: string) => {
+    const zone = timezones[userId] || viewerZone;
+    let bounds = boundsCache.get(zone);
+    if (!bounds) { bounds = zonedDayBounds(now, zone); boundsCache.set(zone, bounds); }
+    return bounds;
+  };
 
-  const today = rank(sessions, todayStart, now + 1, now);
-  const yesterday = rank(sessions, previous.getTime(), todayStart, now);
+  const today = rank(sessions, id => ({ from: boundsFor(id).start, to: now + 1 }), now, timezones);
+  const yesterday = rank(sessions, id => ({ from: boundsFor(id).prevStart, to: boundsFor(id).start }), now, timezones);
+  // "10:40 PM there" for students living in a different zone than the viewer
+  const localTime = (student: Student) =>
+    student.tz && student.tz !== viewerZone ? timeInZone(now, student.tz) : "";
   const students = period === "today" ? today : yesterday;
 
   const liveNow = today.filter(s => s.live);
@@ -175,7 +192,7 @@ export default function WorldView({ sessions, loading, error, now, myUsername }:
                 <Avatar student={student} />
                 <div className="wp-info">
                   <p className="wp-name">@{student.username}{student.username === myUsername ? " · You" : ""}</p>
-                  <p className="wp-subject">{student.subject}</p>
+                  <p className="wp-subject">{student.subject}{localTime(student) ? ` · ${localTime(student)} there` : ""}</p>
                   <div className="wp-meter"><span style={{ width: `${(student.seconds / best) * 100}%` }} /></div>
                 </div>
                 <div className="wp-end">

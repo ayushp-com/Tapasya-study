@@ -20,7 +20,7 @@ import { useTapasyaExtension } from "@/lib/useTapasyaExtension";
 import ExtensionActivity from "@/components/analysis/ExtensionActivity";
 import WorldView from "@/components/world/WorldView";
 import TimerView from "@/components/timer/TimerView";
-import { overlapMs } from "@/lib/sessionTime";
+import { overlapMs, zonedDayBounds } from "@/lib/sessionTime";
 
 type Subject = {
   id: number;
@@ -747,6 +747,9 @@ export default function Home() {
 
   // World page: live public study activity (opt-in visibility is enforced by RLS).
   const [worldSessions, setWorldSessions] = useState<WorldStudySession[]>([]);
+  const [worldTimezones, setWorldTimezones] = useState<Record<string, string>>({});
+  // The viewer's saved time zone (empty = use this device's zone)
+  const [myTimezone, setMyTimezone] = useState("");
   const [worldLoading, setWorldLoading] = useState(false);
   const [worldError, setWorldError] = useState("");
 
@@ -1465,6 +1468,7 @@ export default function Home() {
   useEffect(() => {
     if (!authReady) return;
     let cancelled = false;
+    let timezone = "";
 
     const loadTodayStudySessions = async () => {
       const { data: authData, error: authError } = await supabase.auth.getUser();
@@ -1473,15 +1477,15 @@ export default function Home() {
         return;
       }
 
-      const todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
+      // "Today" = midnight to midnight in the user's saved time zone (device zone if none)
+      const day = zonedDayBounds(Date.now(), timezone);
       const { data, error } = await supabase
         .from("global_study_sessions")
         .select("id, user_id, username, subject_name, started_at, ended_at, last_heartbeat_at")
         .eq("user_id", authData.user.id)
-        .lt("started_at", new Date(todayStart.getTime() + 24 * 60 * 60 * 1000).toISOString())
+        .lt("started_at", new Date(day.end).toISOString())
         // include a session that began before midnight and is still running / ended today
-        .or(`ended_at.is.null,ended_at.gte.${todayStart.toISOString()}`)
+        .or(`ended_at.is.null,ended_at.gte.${new Date(day.start).toISOString()}`)
         .order("started_at", { ascending: true })
         .limit(2000);
 
@@ -1493,7 +1497,20 @@ export default function Home() {
       setTodayStudySessions((data ?? []) as WorldStudySession[]);
     };
 
-    void loadTodayStudySessions();
+    // Read the saved time zone once, then load today's sessions. If the profile column
+    // does not exist yet (or the read fails) the device's own zone is used.
+    void (async () => {
+      const { data: authData } = await supabase.auth.getSession();
+      const uid = authData.session?.user.id;
+      if (uid) {
+        const { data: profileRow, error: zoneError } = await supabase
+          .from("profiles").select("timezone").eq("id", uid).maybeSingle();
+        if (!zoneError && typeof profileRow?.timezone === "string") timezone = profileRow.timezone;
+      }
+      if (cancelled) return;
+      setMyTimezone(timezone);
+      await loadTodayStudySessions();
+    })();
     const refresh = window.setInterval(() => { void loadTodayStudySessions(); }, 15000);
     const channel = supabase
       .channel("tapasya-timer-daily-study")
@@ -1543,10 +1560,10 @@ export default function Home() {
         return;
       }
 
-      const todayStart = new Date();
-      todayStart.setHours(0, 0, 0, 0);
-      const yesterdayStart = new Date(todayStart);
-      yesterdayStart.setDate(yesterdayStart.getDate() - 1);
+      // Every student's "today" and "yesterday" are in their own time zone, which can be
+      // up to a day away from this device, so keep the last 3 days and let World split them.
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const windowStart = new Date(Date.now() - 3 * DAY_MS);
 
       // global_study_sessions was introduced after the original timer.
       // Recover this user's earlier sessions from the existing group study log
@@ -1560,8 +1577,8 @@ export default function Home() {
             .from("study_sessions")
             .select("id, user_id, started_at, ended_at")
             .eq("user_id", authData.user.id)
-            .gte("started_at", yesterdayStart.toISOString())
-            .lt("started_at", new Date(todayStart.getTime() + 24 * 60 * 60 * 1000).toISOString())
+            .gte("started_at", windowStart.toISOString())
+            .lt("started_at", new Date(Date.now() + 2 * DAY_MS).toISOString())
             .order("started_at", { ascending: false })
             .limit(500),
           supabase
@@ -1601,11 +1618,25 @@ export default function Home() {
         if (!unique.has(key)) unique.set(key, session);
       });
 
-      setWorldSessions(Array.from(unique.values()).filter(session => {
+      const kept = Array.from(unique.values()).filter(session => {
         const started = new Date(session.started_at).getTime();
-        return session.ended_at === null || started >= yesterdayStart.getTime();
-      }));
+        return session.ended_at === null || started >= windowStart.getTime();
+      });
+      setWorldSessions(kept);
       setWorldLoading(false);
+
+      // Time zones of the students shown. If the profile column is missing or unreadable,
+      // everyone simply falls back to the viewer's zone.
+      const userIds = Array.from(new Set(kept.map(session => session.user_id)));
+      if (userIds.length) {
+        const { data: zoneRows, error: zoneError } = await supabase
+          .from("profiles").select("id, timezone").in("id", userIds);
+        if (!cancelled && !zoneError) {
+          const zones: Record<string, string> = {};
+          (zoneRows ?? []).forEach(row => { if (typeof row.timezone === "string" && row.timezone) zones[row.id] = row.timezone; });
+          setWorldTimezones(zones);
+        }
+      }
     };
 
     void loadWorldSessions();
@@ -1668,12 +1699,12 @@ export default function Home() {
 
   const totalSeconds = subjects.reduce((sum, s) => sum + s.seconds, 0);
 
-  const dayStartMs = (() => { const d = new Date(dailyNow); d.setHours(0, 0, 0, 0); return d.getTime(); })();
-const dailySubjectSeconds = todayStudySessions.reduce((totals, session) => {
-  // dailyNow is 0 until the page has mounted, so show 0 on the first render
-  const seconds = dailyNow
-    ? Math.floor(overlapMs(session, dayStartMs, dayStartMs + 24 * 60 * 60 * 1000, dailyNow) / 1000)
-    : 0;
+    // dailyNow is 0 until the page has mounted (no Date.now() while rendering)
+  const dayBounds = dailyNow ? zonedDayBounds(dailyNow, myTimezone) : null;
+  const dailySubjectSeconds = todayStudySessions.reduce((totals, session) => {
+    const seconds = dayBounds
+      ? Math.floor(overlapMs(session, dayBounds.start, dayBounds.end, dailyNow) / 1000)
+      : 0;
     const key = (session.subject_name || "Study session").trim().toLowerCase();
     totals[key] = (totals[key] || 0) + seconds;
     return totals;
@@ -2236,6 +2267,8 @@ const dailySubjectSeconds = todayStudySessions.reduce((totals, session) => {
           error={worldError}
           now={dailyNow}
           myUsername={profileUsername}
+          timezones={worldTimezones}
+          myTimezone={myTimezone}
         />
       )}
 

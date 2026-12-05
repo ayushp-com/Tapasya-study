@@ -37,3 +37,63 @@ export function overlapMs(s: TimedSession, from: number, to: number, now: number
   const ended = Math.min(sessionEndMs(s, now), now);
   return Math.max(0, Math.min(ended, to) - Math.max(started, from));
 }
+
+// ---------- Calendar days in a given IANA time zone ----------
+// An empty / invalid zone falls back to the browser's own zone.
+
+function safeZone(tz?: string | null): string | undefined {
+  if (!tz) return undefined;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return tz;
+  } catch {
+    return undefined;
+  }
+}
+
+// Offset of `tz` from UTC at the instant `ms`, in milliseconds
+function zoneOffsetMs(ms: number, tz?: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, hourCycle: "h23",
+    year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+// Midnight (start of the calendar day) in `tz` for the day that contains `ms`
+export function zonedDayStart(ms: number, tz?: string | null): number {
+  const zone = safeZone(tz);
+  const offset = zoneOffsetMs(ms, zone);
+  const local = new Date(ms + offset); // wall-clock time of that zone, read as UTC
+  const wallMidnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+  let start = wallMidnight - zoneOffsetMs(wallMidnight - offset, zone);
+  // daylight-saving change between midnight and `ms`: settle once more
+  const check = wallMidnight - zoneOffsetMs(start, zone);
+  if (check !== start) start = check;
+  return start;
+}
+
+export type DayBounds = { start: number; end: number; prevStart: number };
+
+// Today's [start, end) and yesterday's start for someone living in `tz`
+export function zonedDayBounds(ms: number, tz?: string | null): DayBounds {
+  const start = zonedDayStart(ms, tz);
+  return {
+    start,
+    end: zonedDayStart(start + 30 * 60 * 60 * 1000, tz),
+    prevStart: zonedDayStart(start - 60 * 60 * 1000, tz),
+  };
+}
+
+// "10:40 PM" in that zone, or "" when the zone is unknown
+export function timeInZone(ms: number, tz?: string | null): string {
+  const zone = safeZone(tz);
+  if (!zone) return "";
+  return new Intl.DateTimeFormat([], { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+}
+
+export function browserZone(): string {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; }
+}
