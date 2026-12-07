@@ -1,5 +1,3 @@
-/* To-Do + Calendar. All classes start with tp- so nothing else is affected. */
-
 .tp {
   --surface: rgba(255, 255, 255, .045);
   --soft: rgba(255, 255, 255, .055);
@@ -245,7 +243,9 @@
   align-items: stretch;
   gap: 4px;
   min-width: 0;
-  min-height: 90px;
+  position: relative;
+  height: 92px; /* fixed, so every row stays the same size */
+  overflow: hidden;
   padding: 6px;
   border-radius: 13px;
   border: 1px solid transparent;
@@ -286,6 +286,18 @@
 .tp-more { padding-left: 4px; font-size: 9.5px; color: var(--muted); }
 .tp-cell > .tp-dots { display: none; }
 
+.tp-cell-num { align-self: flex-start; }
+.tp-hours { margin-top: auto; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tp-cell.heat-1:not(.is-outside) { background: color-mix(in srgb, var(--accent) 25%, var(--soft)); }
+.tp-cell.heat-2:not(.is-outside) { background: color-mix(in srgb, var(--accent) 50%, var(--soft)); }
+.tp-cell.heat-3:not(.is-outside) { background: var(--accent); color: #2b1000; }
+.tp-cell.heat-3:not(.is-outside) .tp-chip { background: var(--surface); background: color-mix(in srgb, #fff 80%, var(--accent)); color: #2b1000; }
+.tp-cell.heat-3:not(.is-outside) .tp-more { color: #2b1000; }
+.tp-cell.heat-3.is-today .tp-cell-num { background: #2b1000; }
+.tp-cell .tp-more { position: absolute; top: 10px; right: 8px; }
+.tp-day-study { margin-top: 12px !important; font-size: 12px; color: var(--muted); }
+.tp-day-study strong { margin-right: 4px; font-size: 30px; font-weight: 750; color: var(--accent-text); }
+
 .tp-agenda { position: sticky; top: 114px; padding: 20px; }
 .tp-agenda-date { margin-top: 2px !important; font-size: 21px; font-weight: 650; letter-spacing: -.02em; }
 .tp-agenda .tp-list { max-height: 360px; margin: 16px 0; overflow-y: auto; }
@@ -306,11 +318,28 @@
   .tp-days, .tp-grid { gap: 4px; }
   .tp-month { padding: 10px; }
   .tp-month .tp-bar { flex-wrap: wrap; }
-  .tp-cell { align-items: center; justify-content: center; min-height: 48px; padding: 4px 0; }
+  .tp-cell { align-items: center; justify-content: center; height: 62px; padding: 4px 0; }
   .tp-chips { display: none; }
+  .tp-cell-num { align-self: center; }
+  .tp-hours { margin-top: 0; font-size: 8px; }
   .tp-cell > .tp-dots { display: flex; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .tp * { transition: none !important; }
+}
+
+/* ---------- Study heatmap animation ---------- */
+/* while loading, a wave runs across past days */
+.tp-cell.is-loading { animation: tp-wave 1.1s ease-in-out calc(var(--i) * 70ms) infinite; }
+@keyframes tp-wave { 50% { background: color-mix(in srgb, var(--accent) 22%, var(--soft)); } }
+
+/* then studied days light up one after another */
+.tp-cell[class*="heat-"] { animation: tp-ignite .5s cubic-bezier(.3, 1.5, .5, 1) calc(var(--i) * 60ms) backwards; }
+.tp-cell[class*="heat-"] .tp-hours { animation: tp-rise .4s ease-out calc(var(--i) * 60ms + .15s) backwards; }
+@keyframes tp-ignite { from { background: var(--soft); color: var(--text); transform: scale(.88); } }
+@keyframes tp-rise { from { opacity: 0; transform: translateY(8px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .tp .tp-cell, .tp .tp-hours { animation: none !important; }
 }
