@@ -15,12 +15,11 @@ import { createClient } from "@/lib/supabase/client";
 import TodoPlanner from "@/components/planner/TodoPlanner";
 import CalendarView from "@/components/planner/CalendarView";
 import { useSyncedTasks } from "@/lib/useSyncedTasks";
-import { useEndSessionOnClose } from "@/lib/useEndSessionOnClose";
 import { useTapasyaExtension } from "@/lib/useTapasyaExtension";
 import ExtensionActivity from "@/components/analysis/ExtensionActivity";
 import WorldView from "@/components/world/WorldView";
 import TimerView from "@/components/timer/TimerView";
-import { overlapMs, zonedDayBounds } from "@/lib/sessionTime";
+import { HEARTBEAT_STALE_MS, overlapMs, zonedDayBounds } from "@/lib/sessionTime";
 
 type Subject = {
   id: number;
@@ -700,6 +699,12 @@ export default function Home() {
   const { tasks, setTasks, syncError } = useSyncedTasks();
   const [activeSubject, setActiveSubject] = useState<number | null>(null);
   const [activeSessionStartedAt, setActiveSessionStartedAt] = useState<string | null>(null);
+  // Shown above the timer when the server ended or replaced this timer
+  const [timerNotice, setTimerNotice] = useState("");
+  // start / stop calls run one after another, and a newer click makes an older answer obsolete
+  const timerCallChain = useRef<Promise<unknown>>(Promise.resolve());
+  const timerCallSeq = useRef(0);
+  const activeSubjectRef = useRef<number | null>(null);
 
   const [ready, setReady] = useState(false);
   const [authReady, setAuthReady] = useState(false);
@@ -958,16 +963,9 @@ export default function Home() {
       if (userError) throw userError;
 
       if (authData.user) {
-        const endedAt = new Date().toISOString();
-        const updates = { ended_at: endedAt, break_reason: reason, end_type: "logout" };
-        const [globalResult, groupResult] = await Promise.all([
-          supabase.from("global_study_sessions").update(updates)
-            .eq("user_id", authData.user.id).is("ended_at", null),
-          supabase.from("study_sessions").update(updates)
-            .eq("user_id", authData.user.id).is("ended_at", null),
-        ]);
-        if (globalResult.error) throw globalResult.error;
-        if (groupResult.error) throw groupResult.error;
+        // The server closes the open session (time from the server clock, one place)
+        const { error: stopError } = await supabase.rpc("stop_study_session", { p_reason: reason, p_end_type: "logout" });
+        if (stopError) throw stopError;
       }
 
       const { error: signOutError } = await supabase.auth.signOut();
@@ -998,24 +996,14 @@ export default function Home() {
     try {
       const { data: authData, error: authError } = await supabase.auth.getUser();
       if (authError) throw authError;
-      if (authData.user && breakDialog.mode === "recovery" && breakDialog.startedAt) {
-        const [globalResult, groupResult] = await Promise.all([
-          supabase.from("global_study_sessions").update({ break_reason: reason })
-            .eq("user_id", authData.user.id).eq("started_at", breakDialog.startedAt).eq("end_type", "unexpected"),
-          supabase.from("study_sessions").update({ break_reason: reason })
-            .eq("user_id", authData.user.id).eq("started_at", breakDialog.startedAt).eq("end_type", "unexpected"),
-        ]);
-        if (globalResult.error) throw globalResult.error;
-        if (groupResult.error) throw groupResult.error;
-      } else if (authData.user && breakDialog.mode === "stop" && breakDialog.startedAt) {
-        const [globalResult, groupResult] = await Promise.all([
-          supabase.from("global_study_sessions").update({ break_reason: reason, end_type: "manual" })
-            .eq("user_id", authData.user.id).eq("started_at", breakDialog.startedAt),
-          supabase.from("study_sessions").update({ break_reason: reason, end_type: "manual" })
-            .eq("user_id", authData.user.id).eq("started_at", breakDialog.startedAt),
-        ]);
-        if (globalResult.error) throw globalResult.error;
-        if (groupResult.error) throw groupResult.error;
+      if (authData.user && breakDialog.startedAt && (breakDialog.mode === "recovery" || breakDialog.mode === "stop")) {
+        const { error: reasonError } = await supabase.rpc("set_session_break_reason", {
+          p_started_at: breakDialog.startedAt,
+          p_reason: reason,
+          // a recovery answer keeps the session's own end type ("unexpected"); a stop is a manual stop
+          p_end_type: breakDialog.mode === "stop" ? "manual" : null,
+        });
+        if (reasonError) throw reasonError;
       }
 
       const mode = breakDialog.mode;
@@ -1086,11 +1074,28 @@ export default function Home() {
   const stopActiveStudySession = () => {
     if (activeSubject === null) return;
     const startedAt = activeSessionStartedAt;
+    timerCallSeq.current += 1;
     setActiveSubject(null);
     setActiveSessionStartedAt(null);
     setSelectedBreakReason("Short break");
     setBreakOtherText("");
     setBreakDialog({ mode: "stop", startedAt });
+
+    // The server closes the session. If the start call has not answered yet, it waits for it.
+    timerCallChain.current = timerCallChain.current.catch(() => undefined).then(async () => {
+      const { data, error } = await supabase.rpc("stop_study_session", { p_reason: null, p_end_type: "manual" });
+      if (error) {
+        console.error("Could not stop the study session on the server:", error);
+        return;
+      }
+      const stopped = data as { started_at?: string } | null;
+      if (stopped?.started_at) {
+        // the "why did you stop" answer needs to know which session it belongs to
+        setBreakDialog(current => current && current.mode === "stop" && !current.startedAt
+          ? { ...current, startedAt: stopped.started_at as string }
+          : current);
+      }
+    });
   };
 
   // Save the custom daily goal to Supabase (null = go back to the sum of subject targets).
@@ -1116,81 +1121,30 @@ export default function Home() {
       return;
     }
 
-    setActiveSessionStartedAt(new Date().toISOString());
+    const subject = subjects.find(item => item.id === subjectId);
+    if (!subject) return;
+
+    // The timer shows immediately. The start time comes from the server, and the heartbeat
+    // waits for it (it only runs while activeSessionStartedAt is set).
+    const callId = ++timerCallSeq.current;
+    setTimerNotice("");
+    setActiveSessionStartedAt(null);
     setActiveSubject(subjectId);
+
+    timerCallChain.current = timerCallChain.current.catch(() => undefined).then(async () => {
+      const { data, error } = await supabase.rpc("start_study_session", { p_subject: subject.name });
+      if (timerCallSeq.current !== callId) return; // a newer start or a stop took over
+      const started = data as { started_at?: string } | null;
+      if (error || !started?.started_at) {
+        console.error("Could not start the study session:", error);
+        setActiveSubject(null);
+        setActiveSessionStartedAt(null);
+        setTimerNotice("Could not start the timer. Check your connection and try again.");
+        return;
+      }
+      setActiveSessionStartedAt(started.started_at);
+    });
   };
-
-  const activeSubjectNameForSync = subjects.find(subject => subject.id === activeSubject)?.name ?? null;
-
-  // Publish the current timer as a global study session for the World page.
-  // This is separate from group_sessions so students without groups are included too.
-  useEffect(() => {
-    if (!authReady) return;
-    let cancelled = false;
-
-    const syncGlobalStudySession = async () => {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-      if (authError || !authData.user || cancelled) return;
-
-      const userId = authData.user.id;
-
-      if (activeSubject === null) {
-        const { error } = await supabase
-          .from("global_study_sessions")
-          .update({ ended_at: new Date().toISOString() })
-          .eq("user_id", userId)
-          .is("ended_at", null);
-        if (error) console.error("Could not stop global study session:", error);
-        return;
-      }
-
-      if (!activeSubjectNameForSync) return;
-
-      const { data: profile, error: profileError } = await supabase
-        .from("profiles")
-        .select("username")
-        .eq("id", userId)
-        .maybeSingle();
-
-      if (profileError) {
-        console.error("Could not load username for World study session:", profileError);
-        return;
-      }
-      if (cancelled) return;
-
-      // Close any stale active row before publishing the new subject.
-      const { error: closeError } = await supabase
-        .from("global_study_sessions")
-        .update({ ended_at: new Date().toISOString() })
-        .eq("user_id", userId)
-        .is("ended_at", null);
-
-      if (closeError) {
-        console.error("Could not close previous global study session:", closeError);
-        return;
-      }
-      if (cancelled) return;
-
-      const { error: insertError } = await supabase
-        .from("global_study_sessions")
-        .insert({
-          user_id: userId,
-          username: profile?.username || "Student",
-          subject_name: activeSubjectNameForSync,
-          started_at: activeSessionStartedAt ?? new Date().toISOString(),
-          ended_at: null,
-          last_heartbeat_at: new Date().toISOString(),
-        });
-
-      if (insertError) console.error("Could not publish global study session:", insertError);
-    };
-
-    void syncGlobalStudySession();
-    return () => { cancelled = true; };
-  }, [activeSubject, activeSessionStartedAt, activeSubjectNameForSync, authReady]);
-
-  // Stop the session right away if the tab or browser is closed.
-  useEndSessionOnClose(authReady && activeSubject !== null);
 
   // Share the timer with the Tapasya Focus extension and save what it records.
   useTapasyaExtension({
@@ -1200,18 +1154,19 @@ export default function Home() {
     startedAt: activeSessionStartedAt,
   });
 
-  // Keep the World session alive while this focus timer is running.
-  // - Sends a heartbeat every 30 s, and straight away when the tab becomes visible / the network is back.
-  // - Never waits forever: a hung request must not block the next heartbeats.
-  // - If the stale-session job closed our row while the timer kept running (short gap only),
-  //   the row is re-opened so Timer, World and Live room agree again.
+  // Keep the session alive while this focus timer is running. The server decides what happened:
+  //  - "ok"        refreshed
+  //  - "reopened"  the cleanup job closed it by mistake after a short silence: it is open again
+  //  - "replaced"  another tab or device started a newer session: this timer stops
+  //  - "none"      the session is closed on the server (stopped elsewhere, or a long silence): this timer stops
+  // A heartbeat is sent every 30 s, and straight away when the tab becomes visible / the network is back.
+  // A hung request never blocks the next heartbeats.
   useEffect(() => {
     if (!authReady || activeSubject === null || !activeSessionStartedAt) return;
 
     let disposed = false;
     let inFlightSince = 0;                       // 0 = no heartbeat running
     const REQUEST_TIMEOUT_MS = 15_000;
-    const MAX_REOPEN_GAP_MS = 10 * 60 * 1000;    // same idea as SLEEP_GAP in the study timer: a longer silence is not study time
 
     const withTimeout = <T,>(work: PromiseLike<T>) =>
       Promise.race([
@@ -1228,60 +1183,23 @@ export default function Home() {
       inFlightSince = Date.now();
 
       try {
-        // getSession reads the saved session (no network call), so it cannot hang on a bad connection
-        const { data: sessionData, error: sessionError } = await withTimeout(supabase.auth.getSession());
-        const userId = sessionData.session?.user.id;
-        if (sessionError || !userId || disposed) {
-          if (sessionError) console.error("Could not read session for study heartbeat:", sessionError);
+        const { data, error } = await withTimeout(
+          supabase.rpc("heartbeat_study_session", { p_started_at: activeSessionStartedAt })
+        );
+        if (disposed) return;
+        if (error) {
+          console.error("Could not send the study heartbeat:", error);
           return;
         }
 
-        const heartbeatAt = new Date().toISOString();
-
-        const [globalResult, groupResult] = await withTimeout(Promise.all([
-          supabase
-            .from("global_study_sessions")
-            .update({ last_heartbeat_at: heartbeatAt })
-            .eq("user_id", userId)
-            .is("ended_at", null)
-            .select("user_id"),
-          supabase
-            .from("study_sessions")
-            .update({ last_heartbeat_at: heartbeatAt })
-            .eq("user_id", userId)
-            .is("ended_at", null)
-            .select("user_id"),
-        ]));
-
-        if (globalResult.error) console.error("Could not send World session heartbeat:", globalResult.error);
-        if (groupResult.error) console.error("Could not send group session heartbeat:", groupResult.error);
-
-        // No open row, but the timer is still running: the stale job closed it. Re-open it.
-        if (!globalResult.error && (globalResult.data?.length ?? 0) === 0 && !disposed) {
-          const { error: reopenError } = await withTimeout(
-            supabase
-              .from("global_study_sessions")
-              .update({ ended_at: null, end_type: null, last_heartbeat_at: heartbeatAt })
-              .eq("user_id", userId)
-              .eq("started_at", activeSessionStartedAt)
-              .eq("end_type", "unexpected")      // never re-open a session that was stopped on purpose
-              .gte("ended_at", new Date(Date.now() - MAX_REOPEN_GAP_MS).toISOString())
-          );
-          if (reopenError) console.error("Could not re-open World session:", reopenError);
-        }
-
-        // Same for the group (Rankings / Attendance) row
-        if (!groupResult.error && (groupResult.data?.length ?? 0) === 0 && !disposed) {
-          const { error: groupReopenError } = await withTimeout(
-            supabase
-              .from("study_sessions")
-              .update({ ended_at: null, end_type: null, last_heartbeat_at: heartbeatAt })
-              .eq("user_id", userId)
-              .eq("started_at", activeSessionStartedAt)
-              .eq("end_type", "unexpected")
-              .gte("ended_at", new Date(Date.now() - MAX_REOPEN_GAP_MS).toISOString())
-          );
-          if (groupReopenError) console.error("Could not re-open group session:", groupReopenError);
+        const result = (Array.isArray(data) ? data[0] : data) as { status?: string } | null;
+        if (result?.status === "replaced" || result?.status === "none") {
+          timerCallSeq.current += 1;
+          setActiveSubject(null);
+          setActiveSessionStartedAt(null);
+          setTimerNotice(result.status === "replaced"
+            ? "This timer stopped because a timer was started on another tab or device."
+            : "Your timer stopped because the connection was lost for a while. The time up to then is saved.");
         }
       } catch (heartbeatError) {
         console.error("Study session heartbeat failed:", heartbeatError);
@@ -1308,6 +1226,48 @@ export default function Home() {
       window.removeEventListener("online", handleOnline);
     };
   }, [authReady, activeSubject, activeSessionStartedAt]);
+
+  useEffect(() => { activeSubjectRef.current = activeSubject; }, [activeSubject]);
+
+  // After a reload (or opening Tapasya on another device), pick up the session that is still
+  // running on the server instead of starting from zero.
+  useEffect(() => {
+    if (!authReady || !subjectsLoaded) return;
+    let cancelled = false;
+
+    const restoreRunningSession = async () => {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const userId = sessionData.session?.user.id;
+      if (!userId || cancelled) return;
+
+      const { data, error } = await supabase
+        .from("global_study_sessions")
+        .select("started_at, subject_name, last_heartbeat_at")
+        .eq("user_id", userId)
+        .is("ended_at", null)
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error || !data || cancelled) return;
+      if (activeSubjectRef.current !== null) return; // the user already pressed start
+
+      // Only a session that is still alive; a silent one is left to the cleanup job
+      const lastSeen = new Date(data.last_heartbeat_at ?? data.started_at).getTime();
+      if (Date.now() - lastSeen >= HEARTBEAT_STALE_MS) return;
+
+      const subject = subjects.find(item => item.name.trim().toLowerCase() === String(data.subject_name).trim().toLowerCase());
+      if (!subject) return;
+
+      timerCallSeq.current += 1;
+      setActiveSessionStartedAt(data.started_at);
+      setActiveSubject(subject.id);
+    };
+
+    void restoreRunningSession();
+    return () => { cancelled = true; };
+    // run once when the account and subjects are ready
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, subjectsLoaded]);
 
   // Ask once why the last session was interrupted (tab or browser closed).
   useEffect(() => {
@@ -2190,6 +2150,12 @@ export default function Home() {
       )}
 
       {/* TIMER PAGE */}
+      {selectedTab === "Timer" && timerNotice && (
+        <p role="status" className="mx-auto mt-3 flex w-full max-w-[920px] items-start justify-between gap-3 rounded-lg border border-[#553626] bg-[#1c1713] px-4 py-3 text-[12px] text-[#ffad7a]">
+          <span>{timerNotice}</span>
+          <button type="button" onClick={() => setTimerNotice("")} aria-label="Dismiss" className="shrink-0 text-[#ffad7a]/70 hover:text-[#ffad7a]">✕</button>
+        </p>
+      )}
       {selectedTab === "Timer" && (
         <TimerView
           todayLabel={todayLabel}
