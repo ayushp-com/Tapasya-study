@@ -1442,20 +1442,20 @@ export default function Home() {
     if (!authReady) return;
     let cancelled = false;
     let timezone = "";
+    let uid = "";
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let lastLoadAt = 0;
 
     const loadTodayStudySessions = async () => {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-      if (authError || !authData.user || cancelled) {
-        if (authError) console.error("Could not identify user for today's study total:", authError);
-        return;
-      }
+      if (!uid || cancelled) return;
+      lastLoadAt = Date.now();
 
       // "Today" = midnight to midnight in the user's saved time zone (device zone if none)
       const day = zonedDayBounds(Date.now(), timezone);
       const { data, error } = await supabase
         .from("global_study_sessions")
         .select("id, user_id, username, subject_name, started_at, ended_at, last_heartbeat_at")
-        .eq("user_id", authData.user.id)
+        .eq("user_id", uid)
         .lt("started_at", new Date(day.end).toISOString())
         // include a session that began before midnight and is still running / ended today
         .or(`ended_at.is.null,ended_at.gte.${new Date(day.start).toISOString()}`)
@@ -1474,7 +1474,7 @@ export default function Home() {
     // does not exist yet (or the read fails) the device's own zone is used.
     void (async () => {
       const { data: authData } = await supabase.auth.getSession();
-      const uid = authData.session?.user.id;
+      uid = authData.session?.user.id ?? "";
       if (uid) {
         const { data: profileRow, error: zoneError } = await supabase
           .from("profiles").select("timezone").eq("id", uid).maybeSingle();
@@ -1483,21 +1483,31 @@ export default function Home() {
       if (cancelled) return;
       setMyTimezone(timezone);
       await loadTodayStudySessions();
+      if (!uid || cancelled) return;
+      // Only this user's own rows are pushed to this tab (not everyone's heartbeats), and
+      // bursts are merged so a busy minute causes at most one reload every 5 seconds.
+      channel = supabase
+        .channel(`tapasya-timer-daily-study:${uid}`)
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "global_study_sessions",
+          filter: `user_id=eq.${uid}`,
+        }, () => { if (Date.now() - lastLoadAt > 5000) void loadTodayStudySessions(); })
+        .subscribe();
     })();
-    const refresh = window.setInterval(() => { void loadTodayStudySessions(); }, 15000);
-    const channel = supabase
-      .channel("tapasya-timer-daily-study")
-      .on("postgres_changes", {
-        event: "*",
-        schema: "public",
-        table: "global_study_sessions",
-      }, () => { void loadTodayStudySessions(); })
-      .subscribe();
+    // Safety net in case a realtime message is missed; skipped while the tab is hidden
+    const refresh = window.setInterval(() => {
+      if (!document.hidden) void loadTodayStudySessions();
+    }, 30000);
+    const onVisible = () => { if (!document.hidden) void loadTodayStudySessions(); };
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(refresh);
-      void supabase.removeChannel(channel);
+      document.removeEventListener("visibilitychange", onVisible);
+      if (channel) void supabase.removeChannel(channel);
     };
   }, [authReady]);
 
@@ -1515,13 +1525,23 @@ export default function Home() {
     if (!authReady || selectedTab !== "World") return;
 
     let cancelled = false;
+    let firstLoad = true;
+    // Older history and time zones almost never change, so they are fetched once per visit
+    // instead of on every refresh (this is what keeps database traffic low).
+    let legacyCache: WorldStudySession[] | null = null;
+    const zoneCache: Record<string, string> = {};
+    const zoneAsked = new Set<string>();
     const loadWorldSessions = async () => {
-      setWorldLoading(true);
+      if (firstLoad) setWorldLoading(true);
       setWorldError("");
 
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const windowStart = new Date(Date.now() - 3 * DAY_MS);
       const { data, error } = await supabase
         .from("global_study_sessions")
         .select("id, user_id, username, subject_name, started_at, ended_at, last_heartbeat_at")
+        // only sessions from the last 3 days or still open, never the whole table
+        .or(`ended_at.is.null,ended_at.gte.${windowStart.toISOString()}`)
         .order("started_at", { ascending: false })
         .limit(500);
 
@@ -1535,21 +1555,20 @@ export default function Home() {
 
       // Every student's "today" and "yesterday" are in their own time zone, which can be
       // up to a day away from this device, so keep the last 3 days and let World split them.
-      const DAY_MS = 24 * 60 * 60 * 1000;
-      const windowStart = new Date(Date.now() - 3 * DAY_MS);
 
       // global_study_sessions was introduced after the original timer.
       // Recover this user's earlier sessions from the existing group study log
       // so yesterday is not blank for sessions recorded before global tracking.
-      const { data: authData } = await supabase.auth.getUser();
-      let legacyRows: WorldStudySession[] = [];
+      const { data: authData } = await supabase.auth.getSession();
+      let legacyRows: WorldStudySession[] = legacyCache ?? [];
 
-      if (authData.user && !cancelled) {
+      if (legacyCache === null && authData.session?.user && !cancelled) {
+        const authUserId = authData.session.user.id;
         const [{ data: oldSessions, error: oldSessionsError }, { data: profile }] = await Promise.all([
           supabase
             .from("study_sessions")
             .select("id, user_id, started_at, ended_at")
-            .eq("user_id", authData.user.id)
+            .eq("user_id", authUserId)
             .gte("started_at", windowStart.toISOString())
             .lt("started_at", new Date(Date.now() + 2 * DAY_MS).toISOString())
             .order("started_at", { ascending: false })
@@ -1557,7 +1576,7 @@ export default function Home() {
           supabase
             .from("profiles")
             .select("username")
-            .eq("id", authData.user.id)
+            .eq("id", authUserId)
             .maybeSingle()
         ]);
 
@@ -1580,6 +1599,7 @@ export default function Home() {
             ended_at: row.ended_at,
           }));
         }
+        legacyCache = legacyRows;
       }
 
       if (cancelled) return;
@@ -1596,38 +1616,37 @@ export default function Home() {
         return session.ended_at === null || started >= windowStart.getTime();
       });
       setWorldSessions(kept);
+      firstLoad = false;
       setWorldLoading(false);
 
       // Time zones of the students shown. If the profile column is missing or unreadable,
       // everyone simply falls back to the viewer's zone.
-      const userIds = Array.from(new Set(kept.map(session => session.user_id)));
+      // Only students not asked about yet are fetched.
+      const userIds = Array.from(new Set(kept.map(session => session.user_id))).filter(id => !zoneAsked.has(id));
       if (userIds.length) {
         const { data: zoneRows, error: zoneError } = await supabase
           .from("profiles").select("id, timezone").in("id", userIds);
         if (!cancelled && !zoneError) {
-          const zones: Record<string, string> = {};
-          (zoneRows ?? []).forEach(row => { if (typeof row.timezone === "string" && row.timezone) zones[row.id] = row.timezone; });
-          setWorldTimezones(zones);
+          userIds.forEach(id => zoneAsked.add(id));
+          (zoneRows ?? []).forEach(row => { if (typeof row.timezone === "string" && row.timezone) zoneCache[row.id] = row.timezone; });
+          setWorldTimezones({ ...zoneCache });
         }
       }
     };
 
     void loadWorldSessions();
-    const refresh = window.setInterval(loadWorldSessions, 15000);
-
-    const channel = supabase
-      .channel("tapasya-world-study-activity")
-      .on("postgres_changes", {
-        event: "*",
-        schema: "public",
-        table: "global_study_sessions",
-      }, () => { void loadWorldSessions(); })
-      .subscribe();
+    // No realtime subscription here: with many students every heartbeat would be pushed to
+    // every open World tab. A 30 s refresh (paused while the tab is hidden) is plenty.
+    const refresh = window.setInterval(() => {
+      if (!document.hidden) void loadWorldSessions();
+    }, 30000);
+    const onVisible = () => { if (!document.hidden) void loadWorldSessions(); };
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(refresh);
-      void supabase.removeChannel(channel);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [selectedTab, authReady]);
 
