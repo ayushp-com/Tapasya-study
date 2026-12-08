@@ -126,6 +126,20 @@ function createDefaultSubjects(exam: string): Subject[] {
   }));
 }
 
+// Start (midnight, in the user's timezone) of the first day of an Analysis range
+const analyticsRangeDays = (range: "today" | "7d" | "30d") => (range === "today" ? 1 : range === "7d" ? 7 : 30);
+function analyticsDays(nowMs: number, range: "today" | "7d" | "30d", tz: string) {
+  const days: Array<{ start: number; end: number }> = [];
+  let cursor = zonedDayBounds(nowMs, tz);
+  for (let i = 0; i < analyticsRangeDays(range); i++) {
+    days.unshift({ start: cursor.start, end: cursor.end });
+    cursor = zonedDayBounds(cursor.start - 1, tz);
+  }
+  return days;
+}
+const analyticsRangeStart = (nowMs: number, range: "today" | "7d" | "30d", tz: string) =>
+  analyticsDays(nowMs, range, tz)[0].start;
+
 const dateKey = (date: Date) => {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -745,7 +759,7 @@ export default function Home() {
   const [analyticsError, setAnalyticsError] = useState("");
   const [analyticsSessions, setAnalyticsSessions] = useState<Array<{
     id: string; subject_name: string; started_at: string; ended_at: string | null;
-    break_reason?: string | null; end_type?: string | null;
+    break_reason?: string | null; end_type?: string | null; last_heartbeat_at?: string | null;
   }>>([]);
   const [appActivity, setAppActivity] = useState<Array<{ tab: string; at: string }>>([]);
   const [analyticsRefresh, setAnalyticsRefresh] = useState(0);
@@ -1349,25 +1363,24 @@ export default function Home() {
         return;
       }
 
-      const now = new Date();
-      const start = new Date(now);
-      start.setHours(0, 0, 0, 0);
-      if (analyticsRange !== "today") start.setDate(start.getDate() - (analyticsRange === "7d" ? 6 : 29));
+      const rangeStartMs = analyticsRangeStart(Date.now(), analyticsRange, myTimezone);
+      const startIso = new Date(rangeStartMs).toISOString();
 
       try {
         const [{ data: sessions, error: sessionError }, { data: legacySessions, error: legacyError }] = await Promise.all([
           supabase
             .from("global_study_sessions")
-            .select("id, subject_name, started_at, ended_at, break_reason, end_type")
+            .select("id, subject_name, started_at, ended_at, break_reason, end_type, last_heartbeat_at")
             .eq("user_id", authData.user.id)
-            .gte("started_at", start.toISOString())
+            // sessions that overlap the period, including one that started before midnight
+            .or(`ended_at.is.null,ended_at.gte.${startIso}`)
             .order("started_at", { ascending: true })
             .limit(2000),
           supabase
             .from("study_sessions")
             .select("id, started_at, ended_at")
             .eq("user_id", authData.user.id)
-            .gte("started_at", start.toISOString())
+            .or(`ended_at.is.null,ended_at.gte.${startIso}`)
             .order("started_at", { ascending: true })
             .limit(2000)
         ]);
@@ -1421,7 +1434,7 @@ export default function Home() {
 
     void loadPersonalAnalytics();
     return () => { cancelled = true; };
-  }, [authReady, selectedTab, analyticsRange, analyticsRefresh]);
+  }, [authReady, selectedTab, analyticsRange, analyticsRefresh, myTimezone]);
 
   // Load this user's sessions for today. The Timer page uses this same source
   // as World, so its daily total cannot drift from the World daily total.
@@ -2241,14 +2254,14 @@ export default function Home() {
       {/* PERSONAL ANALYSIS */}
       {selectedTab === "Analysis" && (() => {
         const now = new Date();
-        const periodStart = new Date(now);
-        periodStart.setHours(0, 0, 0, 0);
-        if (analyticsRange !== "today") periodStart.setDate(periodStart.getDate() - (analyticsRange === "7d" ? 6 : 29));
-        const durationFor = (session: typeof analyticsSessions[number]) => {
-          const started = new Date(session.started_at).getTime();
-          const ended = session.ended_at ? new Date(session.ended_at).getTime() : now.getTime();
-          return Math.max(0, Math.floor((Math.min(ended, now.getTime()) - Math.max(started, periodStart.getTime())) / 1000));
-        };
+        const nowMs = now.getTime();
+        const periodDays = analyticsDays(nowMs, analyticsRange, myTimezone);
+        const periodStart = new Date(periodDays[0].start);
+        // seconds of a session inside [from, to), using the same rules as Timer and World
+        const secondsIn = (session: typeof analyticsSessions[number], from: number, to: number) =>
+          Math.floor(overlapMs(session, from, to, nowMs) / 1000);
+        const durationFor = (session: typeof analyticsSessions[number]) =>
+          secondsIn(session, periodDays[0].start, nowMs);
         const validSessions = analyticsSessions.filter(session => new Date(session.started_at).getTime() <= now.getTime());
         const totalStudySeconds = validSessions.reduce((sum, session) => sum + durationFor(session), 0);
         const subjectTotals = validSessions.reduce((map, session) => {
@@ -2257,7 +2270,8 @@ export default function Home() {
           return map;
         }, new Map<string, number>());
         const subjectRows = Array.from(subjectTotals.entries()).sort((a, b) => b[1] - a[1]);
-        const studyDays = new Set(validSessions.map(session => dateKey(new Date(session.started_at)))).size;
+        const studyDays = periodDays.filter(day =>
+          validSessions.some(session => secondsIn(session, day.start, day.end) > 0)).length;
         const tabEvents = appActivity.filter(event => {
           const at = new Date(event.at).getTime();
           return Number.isFinite(at) && at >= periodStart.getTime() && at <= now.getTime();
@@ -2267,21 +2281,25 @@ export default function Home() {
           return map;
         }, new Map<string, number>());
         const tabRows = Array.from(tabCounts.entries()).sort((a, b) => b[1] - a[1]);
-        const dailyRows = Array.from({ length: analyticsRange === "today" ? 1 : analyticsRange === "7d" ? 7 : 30 }, (_, index) => {
-          const day = new Date(periodStart);
-          day.setDate(periodStart.getDate() + index);
-          const key = dateKey(day);
-          const seconds = validSessions.reduce((sum, session) =>
-            dateKey(new Date(session.started_at)) === key ? sum + durationFor(session) : sum, 0);
-          return { key, label: day.toLocaleDateString("en-US", { weekday: "short", day: "numeric" }), seconds };
+        const dailyRows = periodDays.map(day => {
+          const seconds = validSessions.reduce((sum, session) => sum + secondsIn(session, day.start, day.end), 0);
+          // noon of that day is safely inside it, so the label never lands on a neighbouring date
+          const label = new Date(day.start + 12 * 60 * 60 * 1000).toLocaleDateString("en-US", {
+            weekday: "short", day: "numeric", timeZone: myTimezone || undefined,
+          });
+          return { key: String(day.start), label, seconds };
         });
         const maxDaily = Math.max(1, ...dailyRows.map(row => row.seconds));
         const orderedSessions = [...validSessions].sort((a, b) => new Date(a.started_at).getTime() - new Date(b.started_at).getTime());
         const breakGaps = orderedSessions.slice(1).map((session, index) => {
           const previous = orderedSessions[index];
           if (!previous.ended_at) return null;
-          if (dateKey(new Date(previous.ended_at)) !== dateKey(new Date(session.started_at))) return null;
-          const gap = new Date(session.started_at).getTime() - new Date(previous.ended_at).getTime();
+          // a break only counts when it falls inside the chosen period
+          const gapStart = new Date(previous.ended_at).getTime();
+          const gapEnd = new Date(session.started_at).getTime();
+          if (gapEnd <= periodDays[0].start) return null;
+          const gap = gapEnd - gapStart;
+          // a break that crosses midnight is fine; a gap over 12 h is a night, not a break
           if (gap <= 0 || gap > 12 * 60 * 60 * 1000) return null;
           return { seconds: Math.floor(gap / 1000), reason: previous.break_reason || "Reason not specified", start: previous.ended_at, end: session.started_at };
         }).filter((item): item is { seconds: number; reason: string; start: string; end: string } => item !== null);
