@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Timer, CheckSquare, CalendarDays, Users, Plus, Play, Pause,
   MoreVertical, Pencil, Trash2, ChevronUp, ChevronDown, X,
@@ -16,6 +16,7 @@ import TodoPlanner from "@/components/planner/TodoPlanner";
 import CalendarView from "@/components/planner/CalendarView";
 import { useSyncedTasks } from "@/lib/useSyncedTasks";
 import { useTapasyaExtension } from "@/lib/useTapasyaExtension";
+import { useKeepTabAwake } from "@/lib/useKeepTabAwake";
 import ExtensionActivity from "@/components/analysis/ExtensionActivity";
 import WorldView from "@/components/world/WorldView";
 import TimerView from "@/components/timer/TimerView";
@@ -746,6 +747,12 @@ export default function Home() {
   const [selectedBreakReason, setSelectedBreakReason] = useState("Short break");
   const [breakOtherText, setBreakOtherText] = useState("");
   const [breakSaving, setBreakSaving] = useState(false);
+  // Offer to add back time when the server closed a session while the person was still studying
+  const [recoveryOffer, setRecoveryOffer] = useState<{
+    startedAt: string; subject: string; gapMinutes: number; fallbackToBreak: boolean;
+  } | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState("");
 
   // Share study card
   const [shareOpen, setShareOpen] = useState(false);
@@ -1032,6 +1039,46 @@ export default function Home() {
     }
   };
 
+  const addRecoveredTime = async (minutes: number) => {
+    if (!recoveryOffer || recoveryBusy) return;
+    setRecoveryBusy(true);
+    setRecoveryError("");
+    try {
+      const { data, error } = await supabase.rpc("recover_study_session", {
+        p_started_at: recoveryOffer.startedAt,
+        p_minutes: minutes,
+      });
+      if (error) throw error;
+      const result = (Array.isArray(data) ? data[0] : data) as { status?: string } | null;
+      if (result?.status === "ok") {
+        setTimerNotice(`Added ${minutes} min to your session.`);
+        setRecoveryOffer(null);
+        return;
+      }
+      const reasons: Record<string, string> = {
+        limit: "You have reached the limit for added time (3 h per session, 4 h per day).",
+        overlap: "That time overlaps another session of yours.",
+        future: "That is more than the time that has passed.",
+        not_found: "This session can no longer be changed.",
+      };
+      setRecoveryError(reasons[result?.status ?? ""] ?? "Could not add the time.");
+    } catch (recoveryFailure) {
+      console.error("Could not add the missing time:", recoveryFailure);
+      setRecoveryError("Could not add the time. Check your connection and try again.");
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const declineRecovery = () => {
+    const offer = recoveryOffer;
+    setRecoveryOffer(null);
+    if (offer?.fallbackToBreak) {
+      setSelectedBreakReason("Short break");
+      setBreakDialog(current => current ?? { mode: "recovery", startedAt: offer.startedAt });
+    }
+  };
+
   // Initialize dates and load saved data only on the client.
   useEffect(() => {
     const now = new Date();
@@ -1161,12 +1208,48 @@ export default function Home() {
   };
 
   // Share the timer with the Tapasya Focus extension and save what it records.
+  // Keep this tab from being put to sleep while the timer runs
+  useKeepTabAwake(activeSubject !== null);
+
   useTapasyaExtension({
     ready: authReady,
     running: activeSubject !== null,
     subject: subjects.find(subject => subject.id === activeSubject)?.name ?? "",
     startedAt: activeSessionStartedAt,
   });
+
+  // If the server closed this session by itself ("unexpected": the tab slept, the connection dropped),
+  // offer to add the missing time back. Returns true when the offer was shown.
+  const offerRecovery = useCallback(async (startedAt: string, fallbackToBreak: boolean): Promise<boolean> => {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const uid = sessionData.session?.user.id;
+    if (!uid) return false;
+    const { data, error } = await supabase
+      .from("global_study_sessions")
+      .select("started_at, ended_at, end_type, subject_name")
+      .eq("user_id", uid)
+      .order("started_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data || data.end_type !== "unexpected" || !data.ended_at) return false;
+    if (Math.abs(new Date(data.started_at).getTime() - new Date(startedAt).getTime()) > 1000) return false;
+
+    const gapMinutes = Math.floor((Date.now() - new Date(data.ended_at).getTime()) / 60_000);
+    if (gapMinutes < 2 || gapMinutes > 12 * 60) return false;
+
+    // Ask only once per session
+    const key = `tapasya-recovery-offered:${uid}`;
+    try {
+      if (localStorage.getItem(key) === data.started_at) return false;
+      localStorage.setItem(key, data.started_at);
+    } catch (storageError) {
+      console.warn("Could not remember the recovery offer:", storageError);
+    }
+
+    setRecoveryError("");
+    setRecoveryOffer({ startedAt: data.started_at, subject: data.subject_name || "study", gapMinutes, fallbackToBreak });
+    return true;
+  }, []);
 
   // Keep the session alive while this focus timer is running. The server decides what happened:
   //  - "ok"        refreshed
@@ -1214,6 +1297,8 @@ export default function Home() {
           setTimerNotice(result.status === "replaced"
             ? "This timer stopped because a timer was started on another tab or device."
             : "Your timer stopped because the connection was lost for a while. The time up to then is saved.");
+          // The tab may have been asleep while the person kept studying: offer to add that time back
+          if (result.status === "none") void offerRecovery(activeSessionStartedAt, false);
         }
       } catch (heartbeatError) {
         console.error("Study session heartbeat failed:", heartbeatError);
@@ -1231,6 +1316,8 @@ export default function Home() {
     document.addEventListener("visibilitychange", handleWake);
     window.addEventListener("focus", handleWake);
     window.addEventListener("online", handleOnline);
+    // Chrome fires "resume" when it wakes a frozen tab: tell the server right away
+    document.addEventListener("resume", handleOnline);
 
     return () => {
       disposed = true;
@@ -1238,8 +1325,9 @@ export default function Home() {
       document.removeEventListener("visibilitychange", handleWake);
       window.removeEventListener("focus", handleWake);
       window.removeEventListener("online", handleOnline);
+      document.removeEventListener("resume", handleOnline);
     };
-  }, [authReady, activeSubject, activeSessionStartedAt]);
+  }, [authReady, activeSubject, activeSessionStartedAt, offerRecovery]);
 
   useEffect(() => { activeSubjectRef.current = activeSubject; }, [activeSubject]);
 
@@ -1304,6 +1392,9 @@ export default function Home() {
       }
       if (cancelled || !data || data.end_type !== "unexpected" || data.break_reason) return;
 
+      // First offer to add the missing time; if that is declined (or not possible) the usual break question follows
+      if (await offerRecovery(data.started_at, true)) return;
+
       const key = `tapasya-break-asked:${authData.user.id}`;
       let asked = false;
       try {
@@ -1321,7 +1412,7 @@ export default function Home() {
     };
     void checkUnexpectedSession();
     return () => { cancelled = true; };
-  }, [authReady]);
+  }, [authReady, offerRecovery]);
 
 
   // Record in-app navigation locally. This tracks Tapasya sections, not browser tabs.
@@ -2180,6 +2271,37 @@ export default function Home() {
           </section>
         </div>
       )}
+
+      {recoveryOffer && (() => {
+        const max = Math.min(recoveryOffer.gapMinutes, 180);
+        const choices = [...[15, 30, 60, 120, 180].filter(minutes => minutes < max), max];
+        const label = (minutes: number) =>
+          minutes >= 60 ? `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ""}` : `${minutes} min`;
+        return (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-sm">
+            <section role="dialog" aria-modal="true" aria-labelledby="recovery-title" className="w-full max-w-[440px] rounded-2xl border border-[#343434] bg-[#171717] p-5 shadow-2xl">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#FF7628]">Tapasya · Timer</p>
+              <h2 id="recovery-title" className="mt-2 text-lg font-semibold text-white">Were you still studying?</h2>
+              <p className="mt-2 text-xs leading-5 text-[#929292]">
+                Your {recoveryOffer.subject} timer stopped about {label(recoveryOffer.gapMinutes)} ago because Tapasya lost contact
+                (the tab may have been asleep). If you kept studying, you can add that time back. Only add time you really studied.
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {choices.map(minutes => (
+                  <button key={minutes} type="button" disabled={recoveryBusy} onClick={() => void addRecoveredTime(minutes)}
+                    className="rounded-xl border border-[#FF7628] bg-[#FF7628]/10 px-4 py-2.5 text-xs font-semibold text-[#ffad7a] transition hover:bg-[#FF7628]/20 disabled:cursor-wait disabled:opacity-60">
+                    {minutes === max && choices.length > 1 ? `Add all ${label(minutes)}` : `Add ${label(minutes)}`}
+                  </button>
+                ))}
+              </div>
+              {recoveryError && <p className="mt-3 text-xs text-[#ff8f8f]" role="alert">{recoveryError}</p>}
+              <button type="button" disabled={recoveryBusy} onClick={declineRecovery} className="mt-4 h-9 w-full text-xs text-[#888] hover:text-white">
+                No, I was away
+              </button>
+            </section>
+          </div>
+        );
+      })()}
 
       {/* TIMER PAGE */}
       {selectedTab === "Timer" && timerNotice && (
