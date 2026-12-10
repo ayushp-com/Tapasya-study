@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Timer, CheckSquare, CalendarDays, Users, Plus, Play, Pause,
   MoreVertical, Pencil, Trash2, ChevronUp, ChevronDown, X,
@@ -16,6 +16,7 @@ import TodoPlanner from "@/components/planner/TodoPlanner";
 import CalendarView from "@/components/planner/CalendarView";
 import { useSyncedTasks } from "@/lib/useSyncedTasks";
 import { useTapasyaExtension } from "@/lib/useTapasyaExtension";
+import { useKeepTabAwake } from "@/lib/useKeepTabAwake";
 import ExtensionActivity from "@/components/analysis/ExtensionActivity";
 import WorldView from "@/components/world/WorldView";
 import TimerView from "@/components/timer/TimerView";
@@ -125,6 +126,20 @@ function createDefaultSubjects(exam: string): Subject[] {
     seconds: 0,
   }));
 }
+
+// Start (midnight, in the user's timezone) of the first day of an Analysis range
+const analyticsRangeDays = (range: "today" | "7d" | "30d") => (range === "today" ? 1 : range === "7d" ? 7 : 30);
+function analyticsDays(nowMs: number, range: "today" | "7d" | "30d", tz: string) {
+  const days: Array<{ start: number; end: number }> = [];
+  let cursor = zonedDayBounds(nowMs, tz);
+  for (let i = 0; i < analyticsRangeDays(range); i++) {
+    days.unshift({ start: cursor.start, end: cursor.end });
+    cursor = zonedDayBounds(cursor.start - 1, tz);
+  }
+  return days;
+}
+const analyticsRangeStart = (nowMs: number, range: "today" | "7d" | "30d", tz: string) =>
+  analyticsDays(nowMs, range, tz)[0].start;
 
 const dateKey = (date: Date) => {
   const y = date.getFullYear();
@@ -732,6 +747,12 @@ export default function Home() {
   const [selectedBreakReason, setSelectedBreakReason] = useState("Short break");
   const [breakOtherText, setBreakOtherText] = useState("");
   const [breakSaving, setBreakSaving] = useState(false);
+  // Offer to add back time when the server closed a session while the person was still studying
+  const [recoveryOffer, setRecoveryOffer] = useState<{
+    startedAt: string; subject: string; gapMinutes: number; fallbackToBreak: boolean;
+  } | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState("");
 
   // Share study card
   const [shareOpen, setShareOpen] = useState(false);
@@ -745,7 +766,7 @@ export default function Home() {
   const [analyticsError, setAnalyticsError] = useState("");
   const [analyticsSessions, setAnalyticsSessions] = useState<Array<{
     id: string; subject_name: string; started_at: string; ended_at: string | null;
-    break_reason?: string | null; end_type?: string | null;
+    break_reason?: string | null; end_type?: string | null; last_heartbeat_at?: string | null;
   }>>([]);
   const [appActivity, setAppActivity] = useState<Array<{ tab: string; at: string }>>([]);
   const [analyticsRefresh, setAnalyticsRefresh] = useState(0);
@@ -1018,6 +1039,46 @@ export default function Home() {
     }
   };
 
+  const addRecoveredTime = async (minutes: number) => {
+    if (!recoveryOffer || recoveryBusy) return;
+    setRecoveryBusy(true);
+    setRecoveryError("");
+    try {
+      const { data, error } = await supabase.rpc("recover_study_session", {
+        p_started_at: recoveryOffer.startedAt,
+        p_minutes: minutes,
+      });
+      if (error) throw error;
+      const result = (Array.isArray(data) ? data[0] : data) as { status?: string } | null;
+      if (result?.status === "ok") {
+        setTimerNotice(`Added ${minutes} min to your session.`);
+        setRecoveryOffer(null);
+        return;
+      }
+      const reasons: Record<string, string> = {
+        limit: "You have reached the limit for added time (3 h per session, 4 h per day).",
+        overlap: "That time overlaps another session of yours.",
+        future: "That is more than the time that has passed.",
+        not_found: "This session can no longer be changed.",
+      };
+      setRecoveryError(reasons[result?.status ?? ""] ?? "Could not add the time.");
+    } catch (recoveryFailure) {
+      console.error("Could not add the missing time:", recoveryFailure);
+      setRecoveryError("Could not add the time. Check your connection and try again.");
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const declineRecovery = () => {
+    const offer = recoveryOffer;
+    setRecoveryOffer(null);
+    if (offer?.fallbackToBreak) {
+      setSelectedBreakReason("Short break");
+      setBreakDialog(current => current ?? { mode: "recovery", startedAt: offer.startedAt });
+    }
+  };
+
   // Initialize dates and load saved data only on the client.
   useEffect(() => {
     const now = new Date();
@@ -1147,12 +1208,48 @@ export default function Home() {
   };
 
   // Share the timer with the Tapasya Focus extension and save what it records.
+  // Keep this tab from being put to sleep while the timer runs
+  useKeepTabAwake(activeSubject !== null);
+
   useTapasyaExtension({
     ready: authReady,
     running: activeSubject !== null,
     subject: subjects.find(subject => subject.id === activeSubject)?.name ?? "",
     startedAt: activeSessionStartedAt,
   });
+
+  // If the server closed this session by itself ("unexpected": the tab slept, the connection dropped),
+  // offer to add the missing time back. Returns true when the offer was shown.
+  const offerRecovery = useCallback(async (startedAt: string, fallbackToBreak: boolean): Promise<boolean> => {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const uid = sessionData.session?.user.id;
+    if (!uid) return false;
+    const { data, error } = await supabase
+      .from("global_study_sessions")
+      .select("started_at, ended_at, end_type, subject_name")
+      .eq("user_id", uid)
+      .order("started_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data || data.end_type !== "unexpected" || !data.ended_at) return false;
+    if (Math.abs(new Date(data.started_at).getTime() - new Date(startedAt).getTime()) > 1000) return false;
+
+    const gapMinutes = Math.floor((Date.now() - new Date(data.ended_at).getTime()) / 60_000);
+    if (gapMinutes < 2 || gapMinutes > 12 * 60) return false;
+
+    // Ask only once per session
+    const key = `tapasya-recovery-offered:${uid}`;
+    try {
+      if (localStorage.getItem(key) === data.started_at) return false;
+      localStorage.setItem(key, data.started_at);
+    } catch (storageError) {
+      console.warn("Could not remember the recovery offer:", storageError);
+    }
+
+    setRecoveryError("");
+    setRecoveryOffer({ startedAt: data.started_at, subject: data.subject_name || "study", gapMinutes, fallbackToBreak });
+    return true;
+  }, []);
 
   // Keep the session alive while this focus timer is running. The server decides what happened:
   //  - "ok"        refreshed
@@ -1200,6 +1297,8 @@ export default function Home() {
           setTimerNotice(result.status === "replaced"
             ? "This timer stopped because a timer was started on another tab or device."
             : "Your timer stopped because the connection was lost for a while. The time up to then is saved.");
+          // The tab may have been asleep while the person kept studying: offer to add that time back
+          if (result.status === "none") void offerRecovery(activeSessionStartedAt, false);
         }
       } catch (heartbeatError) {
         console.error("Study session heartbeat failed:", heartbeatError);
@@ -1217,6 +1316,8 @@ export default function Home() {
     document.addEventListener("visibilitychange", handleWake);
     window.addEventListener("focus", handleWake);
     window.addEventListener("online", handleOnline);
+    // Chrome fires "resume" when it wakes a frozen tab: tell the server right away
+    document.addEventListener("resume", handleOnline);
 
     return () => {
       disposed = true;
@@ -1224,8 +1325,9 @@ export default function Home() {
       document.removeEventListener("visibilitychange", handleWake);
       window.removeEventListener("focus", handleWake);
       window.removeEventListener("online", handleOnline);
+      document.removeEventListener("resume", handleOnline);
     };
-  }, [authReady, activeSubject, activeSessionStartedAt]);
+  }, [authReady, activeSubject, activeSessionStartedAt, offerRecovery]);
 
   useEffect(() => { activeSubjectRef.current = activeSubject; }, [activeSubject]);
 
@@ -1290,6 +1392,9 @@ export default function Home() {
       }
       if (cancelled || !data || data.end_type !== "unexpected" || data.break_reason) return;
 
+      // First offer to add the missing time; if that is declined (or not possible) the usual break question follows
+      if (await offerRecovery(data.started_at, true)) return;
+
       const key = `tapasya-break-asked:${authData.user.id}`;
       let asked = false;
       try {
@@ -1307,7 +1412,7 @@ export default function Home() {
     };
     void checkUnexpectedSession();
     return () => { cancelled = true; };
-  }, [authReady]);
+  }, [authReady, offerRecovery]);
 
 
   // Record in-app navigation locally. This tracks Tapasya sections, not browser tabs.
@@ -1349,25 +1454,24 @@ export default function Home() {
         return;
       }
 
-      const now = new Date();
-      const start = new Date(now);
-      start.setHours(0, 0, 0, 0);
-      if (analyticsRange !== "today") start.setDate(start.getDate() - (analyticsRange === "7d" ? 6 : 29));
+      const rangeStartMs = analyticsRangeStart(Date.now(), analyticsRange, myTimezone);
+      const startIso = new Date(rangeStartMs).toISOString();
 
       try {
         const [{ data: sessions, error: sessionError }, { data: legacySessions, error: legacyError }] = await Promise.all([
           supabase
             .from("global_study_sessions")
-            .select("id, subject_name, started_at, ended_at, break_reason, end_type")
+            .select("id, subject_name, started_at, ended_at, break_reason, end_type, last_heartbeat_at")
             .eq("user_id", authData.user.id)
-            .gte("started_at", start.toISOString())
+            // sessions that overlap the period, including one that started before midnight
+            .or(`ended_at.is.null,ended_at.gte.${startIso}`)
             .order("started_at", { ascending: true })
             .limit(2000),
           supabase
             .from("study_sessions")
             .select("id, started_at, ended_at")
             .eq("user_id", authData.user.id)
-            .gte("started_at", start.toISOString())
+            .or(`ended_at.is.null,ended_at.gte.${startIso}`)
             .order("started_at", { ascending: true })
             .limit(2000)
         ]);
@@ -1421,7 +1525,7 @@ export default function Home() {
 
     void loadPersonalAnalytics();
     return () => { cancelled = true; };
-  }, [authReady, selectedTab, analyticsRange, analyticsRefresh]);
+  }, [authReady, selectedTab, analyticsRange, analyticsRefresh, myTimezone]);
 
   // Load this user's sessions for today. The Timer page uses this same source
   // as World, so its daily total cannot drift from the World daily total.
@@ -1429,20 +1533,20 @@ export default function Home() {
     if (!authReady) return;
     let cancelled = false;
     let timezone = "";
+    let uid = "";
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    let lastLoadAt = 0;
 
     const loadTodayStudySessions = async () => {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-      if (authError || !authData.user || cancelled) {
-        if (authError) console.error("Could not identify user for today's study total:", authError);
-        return;
-      }
+      if (!uid || cancelled) return;
+      lastLoadAt = Date.now();
 
       // "Today" = midnight to midnight in the user's saved time zone (device zone if none)
       const day = zonedDayBounds(Date.now(), timezone);
       const { data, error } = await supabase
         .from("global_study_sessions")
         .select("id, user_id, username, subject_name, started_at, ended_at, last_heartbeat_at")
-        .eq("user_id", authData.user.id)
+        .eq("user_id", uid)
         .lt("started_at", new Date(day.end).toISOString())
         // include a session that began before midnight and is still running / ended today
         .or(`ended_at.is.null,ended_at.gte.${new Date(day.start).toISOString()}`)
@@ -1461,7 +1565,7 @@ export default function Home() {
     // does not exist yet (or the read fails) the device's own zone is used.
     void (async () => {
       const { data: authData } = await supabase.auth.getSession();
-      const uid = authData.session?.user.id;
+      uid = authData.session?.user.id ?? "";
       if (uid) {
         const { data: profileRow, error: zoneError } = await supabase
           .from("profiles").select("timezone").eq("id", uid).maybeSingle();
@@ -1470,21 +1574,31 @@ export default function Home() {
       if (cancelled) return;
       setMyTimezone(timezone);
       await loadTodayStudySessions();
+      if (!uid || cancelled) return;
+      // Only this user's own rows are pushed to this tab (not everyone's heartbeats), and
+      // bursts are merged so a busy minute causes at most one reload every 5 seconds.
+      channel = supabase
+        .channel(`tapasya-timer-daily-study:${uid}`)
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "global_study_sessions",
+          filter: `user_id=eq.${uid}`,
+        }, () => { if (Date.now() - lastLoadAt > 5000) void loadTodayStudySessions(); })
+        .subscribe();
     })();
-    const refresh = window.setInterval(() => { void loadTodayStudySessions(); }, 15000);
-    const channel = supabase
-      .channel("tapasya-timer-daily-study")
-      .on("postgres_changes", {
-        event: "*",
-        schema: "public",
-        table: "global_study_sessions",
-      }, () => { void loadTodayStudySessions(); })
-      .subscribe();
+    // Safety net in case a realtime message is missed; skipped while the tab is hidden
+    const refresh = window.setInterval(() => {
+      if (!document.hidden) void loadTodayStudySessions();
+    }, 30000);
+    const onVisible = () => { if (!document.hidden) void loadTodayStudySessions(); };
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(refresh);
-      void supabase.removeChannel(channel);
+      document.removeEventListener("visibilitychange", onVisible);
+      if (channel) void supabase.removeChannel(channel);
     };
   }, [authReady]);
 
@@ -1502,13 +1616,23 @@ export default function Home() {
     if (!authReady || selectedTab !== "World") return;
 
     let cancelled = false;
+    let firstLoad = true;
+    // Older history and time zones almost never change, so they are fetched once per visit
+    // instead of on every refresh (this is what keeps database traffic low).
+    let legacyCache: WorldStudySession[] | null = null;
+    const zoneCache: Record<string, string> = {};
+    const zoneAsked = new Set<string>();
     const loadWorldSessions = async () => {
-      setWorldLoading(true);
+      if (firstLoad) setWorldLoading(true);
       setWorldError("");
 
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const windowStart = new Date(Date.now() - 3 * DAY_MS);
       const { data, error } = await supabase
         .from("global_study_sessions")
         .select("id, user_id, username, subject_name, started_at, ended_at, last_heartbeat_at")
+        // only sessions from the last 3 days or still open, never the whole table
+        .or(`ended_at.is.null,ended_at.gte.${windowStart.toISOString()}`)
         .order("started_at", { ascending: false })
         .limit(500);
 
@@ -1522,21 +1646,20 @@ export default function Home() {
 
       // Every student's "today" and "yesterday" are in their own time zone, which can be
       // up to a day away from this device, so keep the last 3 days and let World split them.
-      const DAY_MS = 24 * 60 * 60 * 1000;
-      const windowStart = new Date(Date.now() - 3 * DAY_MS);
 
       // global_study_sessions was introduced after the original timer.
       // Recover this user's earlier sessions from the existing group study log
       // so yesterday is not blank for sessions recorded before global tracking.
-      const { data: authData } = await supabase.auth.getUser();
-      let legacyRows: WorldStudySession[] = [];
+      const { data: authData } = await supabase.auth.getSession();
+      let legacyRows: WorldStudySession[] = legacyCache ?? [];
 
-      if (authData.user && !cancelled) {
+      if (legacyCache === null && authData.session?.user && !cancelled) {
+        const authUserId = authData.session.user.id;
         const [{ data: oldSessions, error: oldSessionsError }, { data: profile }] = await Promise.all([
           supabase
             .from("study_sessions")
             .select("id, user_id, started_at, ended_at")
-            .eq("user_id", authData.user.id)
+            .eq("user_id", authUserId)
             .gte("started_at", windowStart.toISOString())
             .lt("started_at", new Date(Date.now() + 2 * DAY_MS).toISOString())
             .order("started_at", { ascending: false })
@@ -1544,7 +1667,7 @@ export default function Home() {
           supabase
             .from("profiles")
             .select("username")
-            .eq("id", authData.user.id)
+            .eq("id", authUserId)
             .maybeSingle()
         ]);
 
@@ -1567,6 +1690,7 @@ export default function Home() {
             ended_at: row.ended_at,
           }));
         }
+        legacyCache = legacyRows;
       }
 
       if (cancelled) return;
@@ -1583,38 +1707,37 @@ export default function Home() {
         return session.ended_at === null || started >= windowStart.getTime();
       });
       setWorldSessions(kept);
+      firstLoad = false;
       setWorldLoading(false);
 
       // Time zones of the students shown. If the profile column is missing or unreadable,
       // everyone simply falls back to the viewer's zone.
-      const userIds = Array.from(new Set(kept.map(session => session.user_id)));
+      // Only students not asked about yet are fetched.
+      const userIds = Array.from(new Set(kept.map(session => session.user_id))).filter(id => !zoneAsked.has(id));
       if (userIds.length) {
         const { data: zoneRows, error: zoneError } = await supabase
           .from("profiles").select("id, timezone").in("id", userIds);
         if (!cancelled && !zoneError) {
-          const zones: Record<string, string> = {};
-          (zoneRows ?? []).forEach(row => { if (typeof row.timezone === "string" && row.timezone) zones[row.id] = row.timezone; });
-          setWorldTimezones(zones);
+          userIds.forEach(id => zoneAsked.add(id));
+          (zoneRows ?? []).forEach(row => { if (typeof row.timezone === "string" && row.timezone) zoneCache[row.id] = row.timezone; });
+          setWorldTimezones({ ...zoneCache });
         }
       }
     };
 
     void loadWorldSessions();
-    const refresh = window.setInterval(loadWorldSessions, 15000);
-
-    const channel = supabase
-      .channel("tapasya-world-study-activity")
-      .on("postgres_changes", {
-        event: "*",
-        schema: "public",
-        table: "global_study_sessions",
-      }, () => { void loadWorldSessions(); })
-      .subscribe();
+    // No realtime subscription here: with many students every heartbeat would be pushed to
+    // every open World tab. A 30 s refresh (paused while the tab is hidden) is plenty.
+    const refresh = window.setInterval(() => {
+      if (!document.hidden) void loadWorldSessions();
+    }, 30000);
+    const onVisible = () => { if (!document.hidden) void loadWorldSessions(); };
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(refresh);
-      void supabase.removeChannel(channel);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [selectedTab, authReady]);
 
@@ -2149,6 +2272,37 @@ export default function Home() {
         </div>
       )}
 
+      {recoveryOffer && (() => {
+        const max = Math.min(recoveryOffer.gapMinutes, 180);
+        const choices = [...[15, 30, 60, 120, 180].filter(minutes => minutes < max), max];
+        const label = (minutes: number) =>
+          minutes >= 60 ? `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ""}` : `${minutes} min`;
+        return (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-sm">
+            <section role="dialog" aria-modal="true" aria-labelledby="recovery-title" className="w-full max-w-[440px] rounded-2xl border border-[#343434] bg-[#171717] p-5 shadow-2xl">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#FF7628]">Tapasya · Timer</p>
+              <h2 id="recovery-title" className="mt-2 text-lg font-semibold text-white">Were you still studying?</h2>
+              <p className="mt-2 text-xs leading-5 text-[#929292]">
+                Your {recoveryOffer.subject} timer stopped about {label(recoveryOffer.gapMinutes)} ago because Tapasya lost contact
+                (the tab may have been asleep). If you kept studying, you can add that time back. Only add time you really studied.
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {choices.map(minutes => (
+                  <button key={minutes} type="button" disabled={recoveryBusy} onClick={() => void addRecoveredTime(minutes)}
+                    className="rounded-xl border border-[#FF7628] bg-[#FF7628]/10 px-4 py-2.5 text-xs font-semibold text-[#ffad7a] transition hover:bg-[#FF7628]/20 disabled:cursor-wait disabled:opacity-60">
+                    {minutes === max && choices.length > 1 ? `Add all ${label(minutes)}` : `Add ${label(minutes)}`}
+                  </button>
+                ))}
+              </div>
+              {recoveryError && <p className="mt-3 text-xs text-[#ff8f8f]" role="alert">{recoveryError}</p>}
+              <button type="button" disabled={recoveryBusy} onClick={declineRecovery} className="mt-4 h-9 w-full text-xs text-[#888] hover:text-white">
+                No, I was away
+              </button>
+            </section>
+          </div>
+        );
+      })()}
+
       {/* TIMER PAGE */}
       {selectedTab === "Timer" && timerNotice && (
         <p role="status" className="mx-auto mt-3 flex w-full max-w-[920px] items-start justify-between gap-3 rounded-lg border border-[#553626] bg-[#1c1713] px-4 py-3 text-[12px] text-[#ffad7a]">
@@ -2241,14 +2395,14 @@ export default function Home() {
       {/* PERSONAL ANALYSIS */}
       {selectedTab === "Analysis" && (() => {
         const now = new Date();
-        const periodStart = new Date(now);
-        periodStart.setHours(0, 0, 0, 0);
-        if (analyticsRange !== "today") periodStart.setDate(periodStart.getDate() - (analyticsRange === "7d" ? 6 : 29));
-        const durationFor = (session: typeof analyticsSessions[number]) => {
-          const started = new Date(session.started_at).getTime();
-          const ended = session.ended_at ? new Date(session.ended_at).getTime() : now.getTime();
-          return Math.max(0, Math.floor((Math.min(ended, now.getTime()) - Math.max(started, periodStart.getTime())) / 1000));
-        };
+        const nowMs = now.getTime();
+        const periodDays = analyticsDays(nowMs, analyticsRange, myTimezone);
+        const periodStart = new Date(periodDays[0].start);
+        // seconds of a session inside [from, to), using the same rules as Timer and World
+        const secondsIn = (session: typeof analyticsSessions[number], from: number, to: number) =>
+          Math.floor(overlapMs(session, from, to, nowMs) / 1000);
+        const durationFor = (session: typeof analyticsSessions[number]) =>
+          secondsIn(session, periodDays[0].start, nowMs);
         const validSessions = analyticsSessions.filter(session => new Date(session.started_at).getTime() <= now.getTime());
         const totalStudySeconds = validSessions.reduce((sum, session) => sum + durationFor(session), 0);
         const subjectTotals = validSessions.reduce((map, session) => {
@@ -2257,7 +2411,8 @@ export default function Home() {
           return map;
         }, new Map<string, number>());
         const subjectRows = Array.from(subjectTotals.entries()).sort((a, b) => b[1] - a[1]);
-        const studyDays = new Set(validSessions.map(session => dateKey(new Date(session.started_at)))).size;
+        const studyDays = periodDays.filter(day =>
+          validSessions.some(session => secondsIn(session, day.start, day.end) > 0)).length;
         const tabEvents = appActivity.filter(event => {
           const at = new Date(event.at).getTime();
           return Number.isFinite(at) && at >= periodStart.getTime() && at <= now.getTime();
@@ -2267,21 +2422,25 @@ export default function Home() {
           return map;
         }, new Map<string, number>());
         const tabRows = Array.from(tabCounts.entries()).sort((a, b) => b[1] - a[1]);
-        const dailyRows = Array.from({ length: analyticsRange === "today" ? 1 : analyticsRange === "7d" ? 7 : 30 }, (_, index) => {
-          const day = new Date(periodStart);
-          day.setDate(periodStart.getDate() + index);
-          const key = dateKey(day);
-          const seconds = validSessions.reduce((sum, session) =>
-            dateKey(new Date(session.started_at)) === key ? sum + durationFor(session) : sum, 0);
-          return { key, label: day.toLocaleDateString("en-US", { weekday: "short", day: "numeric" }), seconds };
+        const dailyRows = periodDays.map(day => {
+          const seconds = validSessions.reduce((sum, session) => sum + secondsIn(session, day.start, day.end), 0);
+          // noon of that day is safely inside it, so the label never lands on a neighbouring date
+          const label = new Date(day.start + 12 * 60 * 60 * 1000).toLocaleDateString("en-US", {
+            weekday: "short", day: "numeric", timeZone: myTimezone || undefined,
+          });
+          return { key: String(day.start), label, seconds };
         });
         const maxDaily = Math.max(1, ...dailyRows.map(row => row.seconds));
         const orderedSessions = [...validSessions].sort((a, b) => new Date(a.started_at).getTime() - new Date(b.started_at).getTime());
         const breakGaps = orderedSessions.slice(1).map((session, index) => {
           const previous = orderedSessions[index];
           if (!previous.ended_at) return null;
-          if (dateKey(new Date(previous.ended_at)) !== dateKey(new Date(session.started_at))) return null;
-          const gap = new Date(session.started_at).getTime() - new Date(previous.ended_at).getTime();
+          // a break only counts when it falls inside the chosen period
+          const gapStart = new Date(previous.ended_at).getTime();
+          const gapEnd = new Date(session.started_at).getTime();
+          if (gapEnd <= periodDays[0].start) return null;
+          const gap = gapEnd - gapStart;
+          // a break that crosses midnight is fine; a gap over 12 h is a night, not a break
           if (gap <= 0 || gap > 12 * 60 * 60 * 1000) return null;
           return { seconds: Math.floor(gap / 1000), reason: previous.break_reason || "Reason not specified", start: previous.ended_at, end: session.started_at };
         }).filter((item): item is { seconds: number; reason: string; start: string; end: string } => item !== null);
