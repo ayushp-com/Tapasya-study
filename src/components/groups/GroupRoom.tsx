@@ -96,25 +96,19 @@ export default function GroupRoom({
   useEffect(() => {
     loadSessions();
 
-    // Realtime updates when a member starts/stops studying.
-    const ids = memberKey.split(",");
-    const channel = memberKey && ids.length <= 100
-      ? supabase
-          .channel(`group-study-${group.id}`)
-          .on(
-            "postgres_changes",
-            { event: "*", schema: "public", table: "global_study_sessions", filter: `user_id=in.(${memberKey})` },
-            () => loadSessions()
-          )
-          .subscribe()
-      : null;
-
-    // Fallback polling in case Realtime is not enabled.
-    const timer = window.setInterval(loadSessions, 10000);
+    // No realtime listener: it fired on every member's heartbeat. Poll instead,
+    // and only while this tab is visible.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") loadSessions();
+    }, 10000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") loadSessions();
+    };
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       window.clearInterval(timer);
-      if (channel) supabase.removeChannel(channel);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [group.id, memberKey, loadSessions]);
 

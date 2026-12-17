@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeftRight, Users, Globe, ChevronDown, Loader2, Pause } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { HEARTBEAT_STALE_MS } from "@/lib/sessionTime";
 
 type PresenceStudent = {
   userId: string;
@@ -12,6 +13,19 @@ type PresenceStudent = {
   studyStartedAt: string | null;
   onlineSince: string;
 };
+
+// A row of global_study_sessions: one per person who has their timer running.
+type LiveRow = {
+  user_id: string;
+  username: string | null;
+  subject_name: string | null;
+  started_at: string;
+  last_heartbeat_at: string | null;
+};
+
+// How often the room refreshes while the tab is visible. The timer sends a
+// heartbeat every 30 s, so checking faster would never show anything new.
+const LIVE_POLL_MS = 30_000;
 
 type StudyGroup = { id: string; name: string };
 type GroupMember = { group_id: string; user_id: string };
@@ -39,7 +53,8 @@ function Lamp({ active }: { active: boolean }) {
 }
 
 export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPause }: { activeSubjectName: string | null; studyStartedAt: string | null; onPause: () => void }) {
-  const [students, setStudents] = useState<PresenceStudent[]>([]);
+  const [liveRows, setLiveRows] = useState<LiveRow[]>([]);
+  const [myUsername, setMyUsername] = useState("student");
   const [myGroups, setMyGroups] = useState<StudyGroup[]>([]);
   const [groupMembers, setGroupMembers] = useState<GroupMember[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState("");
@@ -92,24 +107,10 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
     setSelectedGroupId(current => current && available.some(group => group.id === current) ? current : available[0]?.id ?? "");
   }, []);
 
-  // Latest props live in a ref so the channel is created once, not on every subject change
-  const latest = useRef({ activeSubjectName, studyStartedAt });
-  const publishRef = useRef<(() => Promise<void>) | null>(null);
-
-  // When the subject changes, just re-publish presence on the existing channel
-  useEffect(() => {
-    latest.current = { activeSubjectName, studyStartedAt };
-    publishRef.current?.();
-  }, [activeSubjectName, studyStartedAt]);
-
+  // 1) Who am I, and which groups am I in? (runs once)
   useEffect(() => {
     let alive = true;
-    let subscribed = false;
-    let channel: ReturnType<typeof supabase.channel> | null = null;
-    let refresh: number | undefined;
-    let onVisibility: (() => void) | undefined;
-
-    async function connectPresence() {
+    (async () => {
       try {
         const { data: authData, error: authError } = await supabase.auth.getUser();
         if (authError) throw authError;
@@ -118,79 +119,84 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
           if (alive) setLoading(false);
           return;
         }
-
         setCurrentUserId(user.id);
         const { data: profile } = await supabase.from("profiles").select("username").eq("id", user.id).maybeSingle();
-        const username = profile?.username || user.user_metadata?.username || "student";
         if (!alive) return;
+        setMyUsername(profile?.username || user.user_metadata?.username || "student");
         await loadMyGroups(user.id);
-        if (!alive) return;
-
-        // Remove any leftover channel with the same topic, otherwise supabase.channel()
-        // hands back the old, already-subscribed one and `.on()` throws.
-        const topic = "realtime:tapasya-live-study-room";
-        await Promise.all(supabase.getChannels().filter(c => c.topic === topic).map(c => supabase.removeChannel(c)));
-        if (!alive) return;
-
-        const ch = supabase.channel("tapasya-live-study-room", {
-          config: { presence: { key: user.id } },
-        });
-        channel = ch;
-
-        const publishPresence = async () => {
-          if (!alive || !subscribed) return;
-          const { activeSubjectName: subject, studyStartedAt: startedAt } = latest.current;
-          const payload: PresenceStudent = {
-            userId: user.id,
-            username,
-            studying: Boolean(subject),
-            subject,
-            studyStartedAt: subject ? startedAt : null,
-            onlineSince: new Date().toISOString(),
-          };
-          await ch.track(payload);
-        };
-        publishRef.current = publishPresence;
-
-        // All .on() listeners first, .subscribe() last
-        ch
-          .on("presence", { event: "sync" }, () => {
-            const state = ch.presenceState<PresenceStudent>();
-            const online = Object.values(state).flat().map(item => item as PresenceStudent);
-            const unique = new Map<string, PresenceStudent>();
-            online.forEach(item => unique.set(item.userId, item));
-            setStudents([...unique.values()].sort((a, b) => Number(b.studying) - Number(a.studying) || a.username.localeCompare(b.username)));
-          })
-          .subscribe(async status => {
-            if (status === "SUBSCRIBED") {
-              subscribed = true;
-              await publishPresence();
-            }
-          });
-
-        refresh = window.setInterval(publishPresence, 10000);
-        onVisibility = () => {
-          if (document.visibilityState === "visible") publishPresence();
-        };
-        document.addEventListener("visibilitychange", onVisibility);
-        setLoading(false);
       } catch (error) {
         console.error("Live study room error:", error);
         if (alive) setLoading(false);
       }
-    }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [loadMyGroups]);
 
-    connectPresence();
+  // 2) Who is studying right now? Read it from the database (no realtime channel).
+  //    Only people with a running timer and a fresh heartbeat are listed.
+  useEffect(() => {
+    if (!currentUserId) return;
+    let alive = true;
+
+    const load = async () => {
+      const since = new Date(Date.now() - HEARTBEAT_STALE_MS).toISOString();
+      const { data, error } = await supabase
+        .from("global_study_sessions")
+        .select("user_id, username, subject_name, started_at, last_heartbeat_at")
+        .is("ended_at", null)
+        .gte("last_heartbeat_at", since)
+        .order("started_at", { ascending: true })
+        .limit(300);
+      if (!alive) return;
+      if (error) console.error("Could not load who is studying:", error);
+      else setLiveRows((data ?? []) as LiveRow[]);
+      setLoading(false);
+    };
+
+    void load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, LIVE_POLL_MS);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       alive = false;
-      subscribed = false;
-      publishRef.current = null;
-      if (refresh) window.clearInterval(refresh);
-      if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
-      if (channel) supabase.removeChannel(channel);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [loadMyGroups]);
+  }, [currentUserId]);
+
+  // Everyone studying + me (my own row comes from props, so it updates instantly).
+  const students = useMemo<PresenceStudent[]>(() => {
+    const byUser = new Map<string, PresenceStudent>();
+    liveRows.forEach(row => {
+      if (row.user_id === currentUserId) return;
+      byUser.set(row.user_id, {
+        userId: row.user_id,
+        username: row.username || "student",
+        studying: true,
+        subject: row.subject_name,
+        studyStartedAt: row.started_at,
+        onlineSince: row.started_at,
+      });
+    });
+    if (currentUserId) {
+      byUser.set(currentUserId, {
+        userId: currentUserId,
+        username: myUsername,
+        studying: Boolean(activeSubjectName),
+        subject: activeSubjectName,
+        studyStartedAt: activeSubjectName ? studyStartedAt : null,
+        onlineSince: "",
+      });
+    }
+    return [...byUser.values()].sort((a, b) => Number(b.studying) - Number(a.studying) || a.username.localeCompare(b.username));
+  }, [liveRows, currentUserId, myUsername, activeSubjectName, studyStartedAt]);
 
   useEffect(() => {
     setClockNow(Date.now());
@@ -215,7 +221,7 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
             <h2 className="text-[14px] font-semibold text-[#e5e5e5]">{view === "global" ? "Everyone on Tapasya" : "My study groups"}</h2>
             <span className="flex items-center gap-1 rounded-full bg-[#1d2a20] px-2 py-1 text-[9px] font-medium text-[#69d78a]"><span className="h-1.5 w-1.5 rounded-full bg-[#42D66B]" /> LIVE</span>
           </div>
-          <p className="mt-1 text-[10px] text-[#777777]">{visibleStudents.length} online · {studyingCount} studying</p>
+          <p className="mt-1 text-[10px] text-[#777777]">{studyingCount} studying now</p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -247,8 +253,8 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
       ) : visibleStudents.length === 0 ? (
         <div className="flex min-h-[230px] flex-col items-center justify-center text-center">
           <Globe size={24} className="text-[#555555]" />
-          <p className="mt-3 text-[12px] text-[#cccccc]">No one is online right now</p>
-          <p className="mt-1 text-[10px] text-[#777777]">Keep Tapasya open and invite your friends.</p>
+          <p className="mt-3 text-[12px] text-[#cccccc]">No one is studying right now</p>
+          <p className="mt-1 text-[10px] text-[#777777]">Start your timer and invite your friends.</p>
         </div>
       ) : (
         <div className="mt-4 grid grid-cols-3 gap-x-2 gap-y-5 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9">
@@ -266,7 +272,7 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
           })}
         </div>
       )}
-      <p className="mt-6 border-t border-[#202020] pt-3 text-[9px] text-[#5f5f5f]">Online students are shown here. Studying users appear in orange; idle users appear in grey.</p>
+      <p className="mt-6 border-t border-[#202020] pt-3 text-[9px] text-[#5f5f5f]">Students with a running timer appear in orange. The list refreshes every 30 seconds.</p>
       </div>
     </section>
   );

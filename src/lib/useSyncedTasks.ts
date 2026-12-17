@@ -174,17 +174,26 @@ export function useSyncedTasks() {
 
     void start();
 
-    // Retry failed saves and pick up changes made on other devices
+    // Retry failed saves and pick up changes made on other devices.
+    // The timed refresh is skipped while the tab is hidden; coming back to the tab refreshes right away.
     const refresh = () => void sync();
-    const timer = window.setInterval(refresh, 20000);
+    const timed = () => {
+      if (document.visibilityState === "visible") void sync();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void sync();
+    };
+    const timer = window.setInterval(timed, 60000);
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       active = false;
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [sync]);
 

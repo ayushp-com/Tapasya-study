@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
   Loader2, Check, X, Plus, Trash2, RotateCcw, User, GraduationCap, Target, Clock,
@@ -91,6 +91,20 @@ function buildTimezones(): string[] {
   return ["UTC", "Asia/Kolkata", "Asia/Dubai", "Europe/London", "America/New_York", "America/Los_Angeles", "Australia/Sydney"];
 }
 
+// Country and time zone lists come from the browser's Intl data, which differs between the server (Node) and
+// the browser (e.g. "Falkland Islands" vs "Falkland Islands (Islas Malvinas)"). To avoid a hydration mismatch,
+// the server and the first client render use an empty list; the real list appears right after hydration.
+type Country = { code: string; name: string };
+const NO_COUNTRIES: Country[] = [];
+const NO_TIMEZONES: string[] = [];
+let countriesCache: Country[] | null = null;
+let timezonesCache: string[] | null = null;
+const subscribeNothing = () => () => {};
+const getCountriesClient = () => (countriesCache ??= buildCountries());
+const getTimezonesClient = () => (timezonesCache ??= buildTimezones());
+const getCountriesServer = () => NO_COUNTRIES;
+const getTimezonesServer = () => NO_TIMEZONES;
+
 function detectTimezone() {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { return ""; }
 }
@@ -126,8 +140,8 @@ export default function ProfileForm({ mode }: { mode: Mode }) {
   const editing = mode === "edit";
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
-  const countries = useMemo(buildCountries, []);
-  const timezones = useMemo(buildTimezones, []);
+  const countries = useSyncExternalStore(subscribeNothing, getCountriesClient, getCountriesServer);
+  const timezones = useSyncExternalStore(subscribeNothing, getTimezonesClient, getTimezonesServer);
 
   const [userId, setUserId] = useState("");
   const [displayName, setDisplayName] = useState("");

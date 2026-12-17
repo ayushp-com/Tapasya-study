@@ -174,22 +174,19 @@ export default function GroupsPanel() {
   useEffect(() => {
     loadGroups();
 
-    // Live updates when another user creates/deletes a group or joins/leaves.
-    const channel = supabase
-      .channel("tapasya-groups-live")
-      .on("postgres_changes", { event: "*", schema: "public", table: "study_groups" }, () => loadGroups(false))
-      .on("postgres_changes", { event: "*", schema: "public", table: "group_members" }, () => loadGroups(false))
-      .subscribe();
-
-    // Fallback refresh for projects where Supabase Realtime is not enabled.
-    const timer = window.setInterval(() => loadGroups(false), 20000);
-    const handleFocus = () => loadGroups(false);
-    window.addEventListener("focus", handleFocus);
+    // Refresh the list every 30 seconds, but only while this tab is visible (saves requests and
+    // realtime connections). Coming back to the tab or the window refreshes right away.
+    const refresh = () => {
+      if (document.visibilityState === "visible") loadGroups(false);
+    };
+    const timer = window.setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
 
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("focus", handleFocus);
-      supabase.removeChannel(channel);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
   }, [loadGroups]);
 
