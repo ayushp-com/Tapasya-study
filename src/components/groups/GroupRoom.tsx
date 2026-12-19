@@ -100,7 +100,7 @@ export default function GroupRoom({
     // and only while this tab is visible.
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") loadSessions();
-    }, 10000);
+    }, 30000);
     const onVisible = () => {
       if (document.visibilityState === "visible") loadSessions();
     };

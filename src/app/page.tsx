@@ -1309,7 +1309,7 @@ export default function Home() {
 
     // Send one immediately, then every 30 seconds.
     void sendHeartbeat();
-    const interval = window.setInterval(() => { void sendHeartbeat(); }, 30_000);
+    const interval = window.setInterval(() => { void sendHeartbeat(); }, 60_000);
     const handleWake = () => { if (document.visibilityState === "visible") void sendHeartbeat(); };
     const handleOnline = () => { void sendHeartbeat(); };
 
@@ -1590,7 +1590,7 @@ export default function Home() {
     // Safety net in case a realtime message is missed; skipped while the tab is hidden
     const refresh = window.setInterval(() => {
       if (!document.hidden) void loadTodayStudySessions();
-    }, 30000);
+    }, 60000);
     const onVisible = () => { if (!document.hidden) void loadTodayStudySessions(); };
     document.addEventListener("visibilitychange", onVisible);
 
@@ -1730,7 +1730,7 @@ export default function Home() {
     // every open World tab. A 30 s refresh (paused while the tab is hidden) is plenty.
     const refresh = window.setInterval(() => {
       if (!document.hidden) void loadWorldSessions();
-    }, 30000);
+    }, 60000);
     const onVisible = () => { if (!document.hidden) void loadWorldSessions(); };
     document.addEventListener("visibilitychange", onVisible);
 

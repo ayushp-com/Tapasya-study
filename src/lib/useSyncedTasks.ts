@@ -183,7 +183,7 @@ export function useSyncedTasks() {
     const onVisible = () => {
       if (document.visibilityState === "visible") void sync();
     };
-    const timer = window.setInterval(timed, 60000);
+    const timer = window.setInterval(timed, 120000);
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", onVisible);

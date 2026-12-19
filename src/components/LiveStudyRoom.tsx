@@ -25,7 +25,7 @@ type LiveRow = {
 
 // How often the room refreshes while the tab is visible. The timer sends a
 // heartbeat every 30 s, so checking faster would never show anything new.
-const LIVE_POLL_MS = 30_000;
+const LIVE_POLL_MS = 60_000;
 
 type StudyGroup = { id: string; name: string };
 type GroupMember = { group_id: string; user_id: string };
