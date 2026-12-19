@@ -2116,34 +2116,43 @@ export default function Home() {
         .tapasya-theme button { transition: background-color .2s ease, border-color .2s ease, transform .2s ease; }
       `}</style>
       {/* BRAND + NAVIGATION */}
-      <header className="sticky top-0 z-30 bg-[#111111]">
-        <div className="flex h-[46px] items-center px-4 sm:px-5">
-          <span className="text-[28px] font-semibold tracking-[-0.04em] text-[#e5e5e5]">
+      <header className="sticky top-0 z-30 border-b border-[#242424] bg-[#111111]">
+        {/* Row 1: logo */}
+        <div className="mx-auto flex h-[56px] w-full max-w-[1440px] items-center px-4 sm:px-8">
+          <span className="text-[26px] font-semibold tracking-[-0.04em] text-[#e5e5e5]">
             Tapasya<span className="text-[#FF7628]">.study</span>
           </span>
         </div>
-        <div className="flex h-[54px] items-center justify-between border-b border-[#242424] px-3">
-          <div className="flex h-full items-center gap-1 overflow-x-auto">
+
+        {/* Row 2: navigation */}
+        <div className="mx-auto flex h-[52px] w-full max-w-[1440px] items-stretch justify-between gap-4 px-4 sm:px-8">
+          <div className="flex items-stretch gap-1 overflow-x-auto [scrollbar-width:none]">
             {[
               { name: "Timer", icon: Timer },
               { name: "To-Do", icon: CheckSquare },
               { name: "Calendar", icon: CalendarDays },
               { name: "Groups", icon: Users },
               { name: "World", icon: Globe2 },
-            ].map(({ name, icon: Icon }) => (
-              <button
-                key={name}
-                onClick={() => setSelectedTab(name)}
-                className={`flex h-[34px] items-center gap-1.5 rounded-md px-3 text-[12px] font-medium ${
-                  selectedTab === name
-                    ? "tab-active bg-[#292929] text-white"
-                    : "text-[#777777] hover:bg-[#1d1d1d] hover:text-white"
-                }`}
-              >
-                <Icon size={14} />
-                {name}
-              </button>
-            ))}
+            ].map(({ name, icon: Icon }) => {
+              const active = selectedTab === name;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => setSelectedTab(name)}
+                  aria-current={active ? "page" : undefined}
+                  className={`nav-tab relative flex shrink-0 items-center gap-2 px-4 text-[14px] font-medium transition-colors ${
+                    active ? "" : "text-[#888888] hover:text-white"
+                  }`}
+                >
+                  <Icon size={16} />
+                  {name}
+                  {active && (
+                    <span className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#FF7628]" />
+                  )}
+                </button>
+              );
+            })}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <div className="relative shrink-0">
@@ -2892,6 +2901,11 @@ export default function Home() {
           background:#FFE4D1 !important;
           color:#C2410C !important;
         }
+
+        /* Navigation: active tab text color (underline is drawn in the component) */
+        .tapasya-theme[data-theme="dark"] .nav-tab[aria-current="page"] { color:#FF9A5C !important; }
+        .tapasya-theme[data-theme="light"] .nav-tab[aria-current="page"] { color:#C2410C !important; }
+
                 /* ===== DARK MODE: orange theme ===== */
 
         /* Orange borders wapas */
