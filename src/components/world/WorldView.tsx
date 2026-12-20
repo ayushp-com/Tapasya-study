@@ -31,7 +31,7 @@ type Student = {
   id: string;
   username: string;
   seconds: number;
-  live: boolean;
+  // live: boolean;
   latest: number;
   subject: string;
   tz: string;

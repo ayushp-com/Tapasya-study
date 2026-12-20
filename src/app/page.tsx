@@ -1535,7 +1535,11 @@ export default function Home() {
     let timezone = "";
     let uid = "";
     let channel: ReturnType<typeof supabase.channel> | null = null;
+    let channelSeq = 0;
     let lastLoadAt = 0;
+    let trailing: number | undefined;
+    // Ids of today's sessions that were still open at the last load
+    let openIds = new Set<string>();
 
     const loadTodayStudySessions = async () => {
       if (!uid || cancelled) return;
@@ -1558,7 +1562,47 @@ export default function Home() {
         console.error("Could not load today's Timer study sessions:", error);
         return;
       }
-      setTodayStudySessions((data ?? []) as WorldStudySession[]);
+      const rows = (data ?? []) as WorldStudySession[];
+      openIds = new Set(rows.filter(row => !row.ended_at).map(row => row.id));
+      setTodayStudySessions(rows);
+    };
+
+    // At most one reload every 5 seconds. A change that arrives sooner is not lost:
+    // it is reloaded once, right after the 5 seconds are over.
+    const requestLoad = () => {
+      const wait = 5000 - (Date.now() - lastLoadAt);
+      if (wait <= 0) { void loadTodayStudySessions(); return; }
+      if (trailing !== undefined) return;
+      trailing = window.setTimeout(() => { trailing = undefined; void loadTodayStudySessions(); }, wait);
+    };
+
+    // Only this user's own rows are pushed to this tab. A heartbeat only changes last_heartbeat_at of a
+    // session this tab already knows is open, so it needs no reload. A start, a stop, a reopen or a
+    // session this tab does not know yet still reloads.
+    const subscribe = () => {
+      if (channel || !uid || cancelled) return;
+      channelSeq += 1;
+      channel = supabase
+        .channel(`tapasya-timer-daily-study:${uid}:${channelSeq}`)
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "global_study_sessions",
+          filter: `user_id=eq.${uid}`,
+        }, payload => {
+          const row = payload.new as { id?: string; ended_at?: string | null } | null;
+          if (payload.eventType === "UPDATE" && row?.id && !row.ended_at && openIds.has(row.id)) return;
+          requestLoad();
+        })
+        .subscribe();
+    };
+
+    // A hidden tab shows nothing, so it does not need the live connection. It is opened again,
+    // and the data reloaded, when the tab becomes visible.
+    const unsubscribe = () => {
+      if (!channel) return;
+      void supabase.removeChannel(channel);
+      channel = null;
     };
 
     // Read the saved time zone once, then load today's sessions. If the profile column
@@ -1575,30 +1619,25 @@ export default function Home() {
       setMyTimezone(timezone);
       await loadTodayStudySessions();
       if (!uid || cancelled) return;
-      // Only this user's own rows are pushed to this tab (not everyone's heartbeats), and
-      // bursts are merged so a busy minute causes at most one reload every 5 seconds.
-      channel = supabase
-        .channel(`tapasya-timer-daily-study:${uid}`)
-        .on("postgres_changes", {
-          event: "*",
-          schema: "public",
-          table: "global_study_sessions",
-          filter: `user_id=eq.${uid}`,
-        }, () => { if (Date.now() - lastLoadAt > 5000) void loadTodayStudySessions(); })
-        .subscribe();
+      if (!document.hidden) subscribe();
     })();
     // Safety net in case a realtime message is missed; skipped while the tab is hidden
     const refresh = window.setInterval(() => {
       if (!document.hidden) void loadTodayStudySessions();
     }, 60000);
-    const onVisible = () => { if (!document.hidden) void loadTodayStudySessions(); };
+    const onVisible = () => {
+      if (document.hidden) { unsubscribe(); return; }
+      subscribe();
+      void loadTodayStudySessions();
+    };
     document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       cancelled = true;
       window.clearInterval(refresh);
+      if (trailing !== undefined) window.clearTimeout(trailing);
       document.removeEventListener("visibilitychange", onVisible);
-      if (channel) void supabase.removeChannel(channel);
+      unsubscribe();
     };
   }, [authReady]);
 
