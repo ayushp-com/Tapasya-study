@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Search, Plus, Users, Lock, Globe, Link2, X, Loader2, RefreshCw, Crown, Target,
 } from "lucide-react";
@@ -10,6 +10,31 @@ import { CATEGORIES, tint, type Group, type Member } from "./shared";
 import "./groups.css";
 
 const supabase = createClient();
+
+// What the list_groups() database function returns for every group.
+// Private groups only show safe details to people who have not joined.
+type GroupRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  category: string | null;
+  goal_hours: number | string | null;
+  max_members: number | null;
+  is_public: boolean;
+  created_by: string;
+  created_at: string;
+  pinned_message_id: string | null;
+  invite_code: string | null;
+  member_count: number;
+  is_member: boolean;
+  leader_username: string | null;
+};
+
+type GroupInfo = Group & {
+  member_count: number;
+  is_member: boolean;
+  leader_username: string | null;
+};
 
 const EMPTY_FORM = {
   name: "",
@@ -31,22 +56,23 @@ const timeAgo = (value: string) => {
 
 // Defined outside the panel so cards are not re-created on every render
 function GroupCard({
-  group, members, isMember, busy, onOpen, onJoin,
+  group, busy, onOpen, onJoin, onEnterCode,
 }: {
-  group: Group;
-  members: Member[];
-  isMember: boolean;
+  group: GroupInfo;
   busy: boolean;
   onOpen: () => void;
   onJoin: () => void;
+  onEnterCode: () => void;
 }) {
-  const count = members.length;
+  const count = group.member_count;
   const full = group.max_members !== null && count >= group.max_members;
-  const leader = members.find(m => m.role === "owner" || m.user_id === group.created_by);
+  // A private group you have not joined: the room opens only after the invite code
+  const locked = !group.is_public && !group.is_member;
+  const openCard = locked ? (full ? undefined : onEnterCode) : onOpen;
 
   return (
     <div className="gp-card gp-group" style={tint(group.category)}>
-      <button type="button" className="gp-group-open" onClick={onOpen}>
+      <button type="button" className="gp-group-open" onClick={openCard}>
         <span className="gp-group-head">
           <span className="gp-badge">{group.name.charAt(0).toUpperCase()}</span>
           <span className="gp-grow">
@@ -58,28 +84,37 @@ function GroupCard({
             </span>
           </span>
         </span>
-        <span className="gp-desc">{group.description || "No description yet."}</span>
+        <span className="gp-desc">
+          {locked ? "Private group. Enter the invite code to join." : group.description || "No description yet."}
+        </span>
         <span className="gp-meta">
           <span><Target size={13} /> {group.goal_hours ?? 2}h/day</span>
-          <span><Users size={13} /> {count}/{group.max_members ?? "∞"}</span>
-          <span className="gp-leader"><Crown size={13} /> @{leader?.username ?? "student"}</span>
+          <span style={full ? { color: "var(--red)" } : undefined}>
+            <Users size={13} /> {count}/{group.max_members ?? "∞"}{full ? " · Full" : ""}
+          </span>
+          <span className="gp-leader"><Crown size={13} /> @{group.leader_username ?? "student"}</span>
         </span>
         {group.max_members !== null && (
           <span className="gp-meter"><span style={{ width: `${Math.min(100, (count / group.max_members) * 100)}%` }} /></span>
         )}
       </button>
 
-      {isMember
-        ? <button type="button" className="gp-ghost" onClick={onOpen}>Open room</button>
-        : <button type="button" className="gp-primary" onClick={onJoin} disabled={busy || full}>{full ? "Group full" : "Join group"}</button>}
+      {group.is_member ? (
+        <button type="button" className="gp-ghost" onClick={onOpen}>Open room</button>
+      ) : full ? (
+        <button type="button" className="gp-primary" disabled>Group full</button>
+      ) : locked ? (
+        <button type="button" className="gp-ghost" onClick={onEnterCode} disabled={busy}><Lock size={14} /> Enter code</button>
+      ) : (
+        <button type="button" className="gp-primary" onClick={onJoin} disabled={busy}>Join group</button>
+      )}
     </div>
   );
 }
 
 export default function GroupsPanel() {
   const [tab, setTab] = useState<"discover" | "mine">("discover");
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [myGroupIds, setMyGroupIds] = useState<string[]>([]);
+  const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [members, setMembers] = useState<Record<string, Member[]>>({});
   const [userId, setUserId] = useState("");
 
@@ -93,51 +128,61 @@ export default function GroupsPanel() {
 
   const [showCreate, setShowCreate] = useState(false);
   const [showJoinCode, setShowJoinCode] = useState(false);
+  // When set, the code box is for this one private group (opened from its card)
+  const [codeTarget, setCodeTarget] = useState<GroupInfo | null>(null);
   const [inviteInput, setInviteInput] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
 
+  const userIdRef = useRef("");
+  const loadSeq = useRef(0);
+  const lastLoadAt = useRef(0);
+
   const loadGroups = useCallback(async (showLoader = true) => {
+    // Only the newest load is allowed to update the screen
+    const seq = ++loadSeq.current;
+    lastLoadAt.current = Date.now();
     if (showLoader) setLoading(true);
 
     try {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-      if (authError) throw authError;
-
-      const user = authData.user;
-      if (!user) {
-        setLoadError("Please sign in to use Groups.");
-        return;
+      // The user id never changes, so ask the auth server only once
+      let uid = userIdRef.current;
+      if (!uid) {
+        const { data: authData, error: authError } = await supabase.auth.getUser();
+        if (authError) throw authError;
+        if (!authData.user) {
+          setLoadError("Please sign in to use Groups.");
+          return;
+        }
+        uid = authData.user.id;
+        userIdRef.current = uid;
+        setUserId(uid);
       }
-      setUserId(user.id);
 
-      // Fetch groups visible to this user.
-      const { data: groupData, error: groupError } = await supabase
-        .from("study_groups")
-        .select("*")
-        .order("created_at", { ascending: false });
+      // One call returns every group with a correct member count.
+      // Private groups hide their description, and the invite code only reaches members.
+      const { data: rows, error: groupError } = await supabase.rpc("list_groups");
       if (groupError) throw groupError;
 
-      // Fetch the current user's memberships.
-      const { data: membershipData, error: membershipError } = await supabase
-        .from("group_members")
-        .select("group_id, role")
-        .eq("user_id", user.id);
-      if (membershipError) throw membershipError;
+      const list: GroupInfo[] = ((rows ?? []) as GroupRow[]).map(row => ({
+        ...row,
+        goal_hours: row.goal_hours == null ? null : Number(row.goal_hours),
+        member_count: Number(row.member_count) || 0,
+      }));
 
-      // Fetch usernames for visible group members.
-      const visibleIds = (groupData ?? []).map((group: Group) => group.id);
+      // Member names are only needed (and only allowed) for the groups you are in
+      const mine = list.filter(group => group.is_member).map(group => group.id);
       const grouped: Record<string, Member[]> = {};
 
-      if (visibleIds.length) {
+      if (mine.length) {
         const { data: memberData, error: memberError } = await supabase
           .from("group_members")
           .select("group_id, user_id, role")
-          .in("group_id", visibleIds);
+          .in("group_id", mine);
         if (memberError) throw memberError;
 
-        const rows = memberData ?? [];
-        const userIds = [...new Set(rows.map((m: { user_id: string }) => m.user_id))];
+        const memberRows = memberData ?? [];
+        const userIds = [...new Set(memberRows.map((m: { user_id: string }) => m.user_id))];
         const names: Record<string, string> = {};
 
         if (userIds.length) {
@@ -150,7 +195,7 @@ export default function GroupsPanel() {
           for (const p of profileRows ?? []) names[p.id] = p.username ?? "student";
         }
 
-        for (const member of rows) {
+        for (const member of memberRows) {
           (grouped[member.group_id] ??= []).push({
             user_id: member.user_id,
             role: member.role,
@@ -159,13 +204,13 @@ export default function GroupsPanel() {
         }
       }
 
-      setMyGroupIds((membershipData ?? []).map((item: { group_id: string }) => item.group_id));
-      setGroups((groupData ?? []) as Group[]);
+      if (seq !== loadSeq.current) return; // a newer load already started
+      setGroups(list);
       setMembers(grouped);
       setLoadError("");
     } catch (err: any) {
       console.error("Groups load error:", err);
-      setLoadError(err.message ?? "Could not load groups.");
+      if (seq === loadSeq.current) setLoadError(err.message ?? "Could not load groups.");
     } finally {
       if (showLoader) setLoading(false);
     }
@@ -174,10 +219,13 @@ export default function GroupsPanel() {
   useEffect(() => {
     loadGroups();
 
-    // Refresh the list every 30 seconds, but only while this tab is visible (saves requests and
-    // realtime connections). Coming back to the tab or the window refreshes right away.
+    // Refresh the list every 30 seconds, but only while this tab is visible (saves requests).
+    // Coming back to the tab refreshes right away. "focus" and "visibilitychange" often fire
+    // together, so a refresh within 3 seconds of the last one is skipped.
     const refresh = () => {
-      if (document.visibilityState === "visible") loadGroups(false);
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastLoadAt.current < 3000) return;
+      loadGroups(false);
     };
     const timer = window.setInterval(refresh, 30000);
     window.addEventListener("focus", refresh);
@@ -202,10 +250,23 @@ export default function GroupsPanel() {
       if (e.key !== "Escape") return;
       setShowCreate(false);
       setShowJoinCode(false);
+      setCodeTarget(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  function openCodeBox(target: GroupInfo | null) {
+    setError("");
+    setInviteInput("");
+    setCodeTarget(target);
+    setShowJoinCode(true);
+  }
+
+  function closeCodeBox() {
+    setShowJoinCode(false);
+    setCodeTarget(null);
+  }
 
   // Runs a write action with shared busy / error handling
   async function run(action: () => Promise<void>, fallback: string) {
@@ -250,7 +311,7 @@ export default function GroupsPanel() {
     }, "Could not create group.");
   }
 
-  function joinGroup(group: Group) {
+  function joinGroup(group: GroupInfo) {
     run(async () => {
       const { error: rpcError } = await supabase.rpc("join_study_group", {
         p_group_id: group.id,
@@ -265,23 +326,38 @@ export default function GroupsPanel() {
 
   function joinByCode(e: React.FormEvent) {
     e.preventDefault();
+    const target = codeTarget;
+    const code = inviteInput.trim().toUpperCase();
 
     run(async () => {
-      const { data, error: rpcError } = await supabase.rpc("join_study_group_by_code", {
-        p_invite_code: inviteInput.trim().toUpperCase(),
-      });
-      if (rpcError) throw rpcError;
+      let joinedId: string | null = null;
 
-      setShowJoinCode(false);
+      if (target) {
+        // Opened from a private group's card: the code must match that group
+        const { error: rpcError } = await supabase.rpc("join_study_group", {
+          p_group_id: target.id,
+          p_invite_code: code,
+        });
+        if (rpcError) throw rpcError;
+        joinedId = target.id;
+      } else {
+        const { data, error: rpcError } = await supabase.rpc("join_study_group_by_code", {
+          p_invite_code: code,
+        });
+        if (rpcError) throw rpcError;
+        if (typeof data === "string") joinedId = data;
+      }
+
+      closeCodeBox();
       setInviteInput("");
       setTab("mine");
       await loadGroups(false);
-      setNotice("You joined the group.");
-      if (typeof data === "string") setSelectedId(data);
+      setNotice(target ? `You joined ${target.name}.` : "You joined the group.");
+      if (joinedId) setSelectedId(joinedId);
     }, "Invalid invite code.");
   }
 
-  function leaveGroup(group: Group) {
+  function leaveGroup(group: GroupInfo) {
     if (!confirm(`Leave "${group.name}"?`)) return;
 
     run(async () => {
@@ -299,7 +375,7 @@ export default function GroupsPanel() {
     }, "Could not leave the group. Group owners cannot leave their own group.");
   }
 
-  function deleteGroup(group: Group) {
+  function deleteGroup(group: GroupInfo) {
     if (!confirm(`Permanently delete "${group.name}"?`)) return;
 
     run(async () => {
@@ -325,14 +401,15 @@ export default function GroupsPanel() {
     }
   }
 
-  // Derived from the latest list, so the open room never shows stale details
-  const selected = groups.find(g => g.id === selectedId) ?? null;
-  const myCount = groups.filter(g => myGroupIds.includes(g.id)).length;
+  // Derived from the latest list, so the open room never shows stale details.
+  // A private group you have not joined never opens as a room.
+  const found = groups.find(g => g.id === selectedId) ?? null;
+  const selected = found && (found.is_public || found.is_member) ? found : null;
+  const myCount = groups.filter(g => g.is_member).length;
   const query = search.trim().toLowerCase();
 
   const filtered = groups.filter(group => {
-    if (tab === "mine" && !myGroupIds.includes(group.id)) return false;
-    if (tab === "discover" && !group.is_public) return false;
+    if (tab === "mine" && !group.is_member) return false;
     if (category !== "All" && group.category !== category) return false;
     return `${group.name} ${group.description ?? ""}`.toLowerCase().includes(query);
   });
@@ -344,8 +421,9 @@ export default function GroupsPanel() {
           key={selected.id}
           group={selected}
           members={members[selected.id] ?? []}
+          memberCount={selected.member_count}
           userId={userId}
-          isMember={myGroupIds.includes(selected.id)}
+          isMember={selected.is_member}
           busy={busy}
           onBack={() => setSelectedId(null)}
           onJoin={() => joinGroup(selected)}
@@ -362,7 +440,7 @@ export default function GroupsPanel() {
               <p className="gp-sub">Study together. Stay accountable.</p>
             </div>
             <div className="gp-actions">
-              <button type="button" className="gp-ghost" onClick={() => { setError(""); setShowJoinCode(true); }}><Link2 size={14} /> Join with code</button>
+              <button type="button" className="gp-ghost" onClick={() => openCodeBox(null)}><Link2 size={14} /> Join with code</button>
               <button type="button" className="gp-primary" onClick={() => { setError(""); setShowCreate(true); }}><Plus size={15} /> Create group</button>
             </div>
           </div>
@@ -396,11 +474,10 @@ export default function GroupsPanel() {
                 <GroupCard
                   key={group.id}
                   group={group}
-                  members={members[group.id] ?? []}
-                  isMember={myGroupIds.includes(group.id)}
                   busy={busy}
                   onOpen={() => setSelectedId(group.id)}
                   onJoin={() => joinGroup(group)}
+                  onEnterCode={() => openCodeBox(group)}
                 />
               ))}
             </div>
@@ -445,7 +522,7 @@ export default function GroupsPanel() {
             </div>
 
             <div className="gp-two">
-              {([[true, "Public", "Anyone can discover", Globe], [false, "Private", "Invite code required", Lock]] as const).map(([value, title, help, Icon]) => (
+              {([[true, "Public", "Anyone can join", Globe], [false, "Private", "Visible to all, invite code to join", Lock]] as const).map(([value, title, help, Icon]) => (
                 <button key={title} type="button" className={`gp-choice ${form.isPublic === value ? "is-active" : ""}`} aria-pressed={form.isPublic === value} onClick={() => setForm({ ...form, isPublic: value })}>
                   <Icon size={16} />
                   <strong>{title}</strong>
@@ -474,14 +551,16 @@ export default function GroupsPanel() {
       )}
 
       {showJoinCode && (
-        <div className="gp-overlay" onMouseDown={e => e.target === e.currentTarget && setShowJoinCode(false)}>
-          <form onSubmit={joinByCode} className="gp-modal" role="dialog" aria-modal="true" aria-label="Join with code">
+        <div className="gp-overlay" onMouseDown={e => e.target === e.currentTarget && closeCodeBox()}>
+          <form onSubmit={joinByCode} className="gp-modal" role="dialog" aria-modal="true" aria-label={codeTarget ? `Join ${codeTarget.name}` : "Join with code"}>
             <div className="gp-bar">
               <div>
-                <h2 className="gp-heading">Join with code</h2>
-                <p className="gp-sub">Enter the invite code shared by the group owner.</p>
+                <h2 className="gp-heading">{codeTarget ? `Join ${codeTarget.name}` : "Join with code"}</h2>
+                <p className="gp-sub">
+                  {codeTarget ? "This is a private group. Enter its invite code to join." : "Enter the invite code shared by the group owner."}
+                </p>
               </div>
-              <button type="button" className="gp-icon" onClick={() => setShowJoinCode(false)} aria-label="Close"><X size={16} /></button>
+              <button type="button" className="gp-icon" onClick={closeCodeBox} aria-label="Close"><X size={16} /></button>
             </div>
             <input className="gp-input gp-code" autoFocus required maxLength={10} value={inviteInput} onChange={e => setInviteInput(e.target.value.toUpperCase())} placeholder="ENTER CODE" aria-label="Invite code" />
             {error && <p className="gp-alert">{error}</p>}

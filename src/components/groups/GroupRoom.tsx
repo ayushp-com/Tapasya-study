@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, CalendarDays, ChartNoAxesColumn, ChevronLeft, ChevronRight, Copy,
-  Crown, House, LogOut, Megaphone, MessageCircle, RefreshCw,
+  Crown, House, Loader2, LogOut, Megaphone, MessageCircle, RefreshCw,
   Settings, Share2, Trash2, UserPlus,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -21,6 +21,8 @@ type Range = "today" | "week" | "all";
 type Props = {
   group: Group;
   members: Member[];
+  /** Real member count from the database. Non-members cannot see the member list, so members.length is 0 for them. */
+  memberCount: number;
   userId: string;
   isMember: boolean;
   busy: boolean;
@@ -34,75 +36,106 @@ type Props = {
 
 // The parent renders this with key={group.id}, so state resets for every group.
 export default function GroupRoom({
-  group, members, userId, isMember, busy,
+  group, members, memberCount, userId, isMember, busy,
   onBack, onJoin, onLeave, onDelete, onCopy, onRefresh,
 }: Props) {
   const [tab, setTab] = useState<RoomTab>("home");
-  const [sessions, setSessions] = useState<StudySession[]>([]);
+  // Recent sessions (last 8 days + anything still running) load and refresh all the time.
+  // Older history loads once, and only when a screen really needs it.
+  const [recent, setRecent] = useState<StudySession[]>([]);
+  const [older, setOlder] = useState<StudySession[]>([]);
+  const [olderState, setOlderState] = useState<"idle" | "loading" | "done" | "failed">("idle");
   const [sessionsError, setSessionsError] = useState("");
   const [now, setNow] = useState(() => Date.now());
-  const [date, setDate] = useState(() => localDay(new Date()));
   const [range, setRange] = useState<Range>("today");
   const [unread, setUnread] = useState(0);
 
+  const today = localDay(new Date(now));
+  // null = follow today, so the attendance date moves on by itself after midnight
+  const [pickedDate, setPickedDate] = useState<string | null>(null);
+  const date = pickedDate ?? today;
+  const pickDate = (day: string) => setPickedDate(day >= today ? null : day);
+
   const isOwner = group.created_by === userId;
 
+  // Tick every second, but only while the tab is visible (a hidden tab needs no redraws)
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const tick = () => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    };
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, []);
 
   // Study time comes from global_study_sessions, the same table the Timer and
   // World pages use, so all three always show the same numbers.
   const memberKey = members.map(member => member.user_id).sort().join(",");
-  const loadingSessions = useRef(false);
+  const loadingRecent = useRef(false);
+  const recentSeq = useRef(0);
 
-  const loadSessions = useCallback(async () => {
-    if (loadingSessions.current) return;
-    if (!memberKey) {
-      setSessions([]);
-      return;
-    }
-    loadingSessions.current = true;
+  // Supabase returns at most 1000 rows at a time, so read page by page
+  const fetchSessions = useCallback(async (recentSince: string | null) => {
+    const ids = memberKey.split(",");
     const rows: StudySession[] = [];
 
-    try {
-      // Supabase returns at most 1000 rows at a time
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase
-          .from("global_study_sessions")
-          .select("id, user_id, started_at, ended_at")
-          .in("user_id", memberKey.split(","))
-          .order("started_at", { ascending: false })
-          .order("id", { ascending: false })
-          .range(from, from + 999);
+    for (let from = 0; ; from += 1000) {
+      let query = supabase
+        .from("global_study_sessions")
+        .select("id, user_id, started_at, ended_at")
+        .in("user_id", ids);
+      // Sessions still running, or finished after the cut-off (so a session that started
+      // earlier but overlaps the window is still included)
+      if (recentSince) query = query.or(`ended_at.is.null,ended_at.gte.${recentSince}`);
 
-        if (error) {
-          console.error("Study sessions load error:", error.code, error.message);
-          setSessionsError("Could not load study time.");
-          return;
-        }
-        rows.push(...((data ?? []) as StudySession[]));
-        if ((data?.length ?? 0) < 1000) break;
-      }
+      const { data, error } = await query
+        .order("started_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, from + 999);
 
-      setSessions(rows);
-      setSessionsError("");
-    } finally {
-      loadingSessions.current = false;
+      if (error) throw error;
+      rows.push(...((data ?? []) as StudySession[]));
+      if ((data?.length ?? 0) < 1000) break;
     }
+    return rows;
   }, [memberKey]);
 
+  const loadRecent = useCallback(async () => {
+    if (loadingRecent.current) return;
+    if (!memberKey) {
+      setRecent([]);
+      return;
+    }
+    loadingRecent.current = true;
+    const seq = ++recentSeq.current;
+
+    try {
+      const since = new Date(dayStart(shiftDay(localDay(new Date()), -7))).toISOString();
+      const rows = await fetchSessions(since);
+      if (seq !== recentSeq.current) return;
+      setRecent(rows);
+      setSessionsError("");
+    } catch (err: any) {
+      console.error("Study sessions load error:", err?.code, err?.message);
+      setSessionsError("Could not load study time.");
+    } finally {
+      loadingRecent.current = false;
+    }
+  }, [memberKey, fetchSessions]);
+
   useEffect(() => {
-    loadSessions();
+    loadRecent();
 
     // No realtime listener: it fired on every member's heartbeat. Poll instead,
     // and only while this tab is visible.
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") loadSessions();
+      if (document.visibilityState === "visible") loadRecent();
     }, 30000);
     const onVisible = () => {
-      if (document.visibilityState === "visible") loadSessions();
+      if (document.visibilityState === "visible") loadRecent();
     };
     document.addEventListener("visibilitychange", onVisible);
 
@@ -110,7 +143,45 @@ export default function GroupRoom({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [group.id, memberKey, loadSessions]);
+  }, [group.id, memberKey, loadRecent]);
+
+  // A different member list means the old history no longer matches
+  useEffect(() => {
+    setOlder([]);
+    setOlderState("idle");
+  }, [memberKey]);
+
+  const loadOlder = useCallback(async () => {
+    if (!memberKey) return;
+    setOlderState("loading");
+    try {
+      setOlder(await fetchSessions(null));
+      setOlderState("done");
+    } catch (err: any) {
+      console.error("Study history load error:", err?.code, err?.message);
+      setSessionsError("Could not load study history.");
+      setOlderState("failed");
+    }
+  }, [memberKey, fetchSessions]);
+
+  // Recent rows are always the freshest, so they replace the same session from the old load
+  const sessions = useMemo(() => {
+    if (!older.length) return recent;
+    const byId = new Map(older.map(s => [s.id, s]));
+    for (const s of recent) byId.set(s.id, s);
+    return [...byId.values()];
+  }, [recent, older]);
+
+  // Sessions grouped per member once, so the per-second redraw does not filter the whole list again
+  const byUser = useMemo(() => {
+    const map = new Map<string, StudySession[]>();
+    for (const s of sessions) {
+      const list = map.get(s.user_id);
+      if (list) list.push(s);
+      else map.set(s.user_id, [s]);
+    }
+    return map;
+  }, [sessions]);
 
   function shareInvite() {
     const code = group.invite_code;
@@ -125,17 +196,17 @@ export default function GroupRoom({
     }
   }
 
-  const timeFor = (memberId: string, from: number, to: number) =>
-    sessions
-      .filter(s => s.user_id === memberId)
-      .reduce((total, s) => total + secondsBetween(s, from, to, now), 0);
+  const timeFor = (memberId: string, from: number, to: number) => {
+    let total = 0;
+    for (const s of byUser.get(memberId) ?? []) total += secondsBetween(s, from, to, now);
+    return total;
+  };
 
-  const today = localDay(new Date(now));
   const goalSeconds = (group.goal_hours ?? 2) * 3600;
 
   const live = members.map(member => ({
     ...member,
-    studying: sessions.some(s => s.user_id === member.user_id && isLive(s, now)),
+    studying: (byUser.get(member.user_id) ?? []).some(s => isLive(s, now)),
     seconds: timeFor(member.user_id, dayStart(today), dayStart(shiftDay(today, 1))),
   })).sort((a, b) => Number(b.studying) - Number(a.studying) || b.seconds - a.seconds);
 
@@ -161,9 +232,10 @@ export default function GroupRoom({
 
   const tabs = [
     { id: "home", label: "Home", icon: House },
-    { id: "attendance", label: "Attendance", icon: CalendarDays },
-    { id: "rankings", label: "Rankings", icon: ChartNoAxesColumn },
+    // Members, study time and chat are only visible to people inside the group
     ...(isMember ? [
+      { id: "attendance", label: "Attendance", icon: CalendarDays },
+      { id: "rankings", label: "Rankings", icon: ChartNoAxesColumn },
       { id: "chat", label: "Chat", icon: MessageCircle },
       { id: "invite", label: "Invite", icon: UserPlus },
     ] : []),
@@ -172,8 +244,19 @@ export default function GroupRoom({
 
   // If the user leaves while on a members-only tab, fall back to Home
   const view: RoomTab = tabs.some(t => t.id === tab) ? tab : "home";
+
+  // Old history is needed only for "All time" rankings or an attendance date older than the recent window
+  const recentFrom = dayStart(shiftDay(today, -7));
+  const needOlder = isMember && (
+    (view === "rankings" && range === "all") ||
+    (view === "attendance" && dayStart(date) < recentFrom)
+  );
+  useEffect(() => {
+    if (needOlder && olderState === "idle") loadOlder();
+  }, [needOlder, olderState, loadOlder]);
+  const historyLoading = needOlder && (olderState === "idle" || olderState === "loading");
   const nameOf = (m: Member) => `@${m.username}${m.user_id === userId ? " · You" : ""}`;
-  const full = group.max_members !== null && members.length >= group.max_members;
+  const full = group.max_members !== null && memberCount >= group.max_members;
 
   return (
     <div className="gp-stack">
@@ -183,7 +266,7 @@ export default function GroupRoom({
         <div className="gp-grow">
           <h1 className="gp-title">{group.name}</h1>
           <p className="gp-sub">
-            {group.category ?? "General"} · {group.is_public ? "Public" : "Private"} · {members.length}/{group.max_members ?? "∞"} members
+            {group.category ?? "General"} · {group.is_public ? "Public" : "Private"} · {memberCount}/{group.max_members ?? "∞"} members
           </p>
         </div>
         {!isMember && (
@@ -207,7 +290,18 @@ export default function GroupRoom({
 
       {sessionsError && view !== "chat" && <p className="gp-alert">{sessionsError}</p>}
 
-      {view === "home" && (
+      {!isMember && full && (
+        <p className="gp-alert" role="alert">This group is full right now, so you can't join it.</p>
+      )}
+
+      {view === "home" && !isMember && (
+        <div className="gp-card gp-blank">
+          <h3 className="gp-heading">{full ? "This group is full" : "Join to see the study room"}</h3>
+          <p>Members, study time and chat are visible to group members only.</p>
+        </div>
+      )}
+
+      {view === "home" && isMember && (
         <>
           {group.description && (
             <button type="button" className="gp-card gp-notice" onClick={() => setTab("settings")}>
@@ -225,7 +319,7 @@ export default function GroupRoom({
 
           <div className="gp-bar">
             <h2 className="gp-heading">Study room</h2>
-            <button type="button" className="gp-icon" onClick={() => { onRefresh(); loadSessions(); }} aria-label="Refresh"><RefreshCw size={14} /></button>
+            <button type="button" className="gp-icon" onClick={() => { onRefresh(); loadRecent(); if (olderState === "failed") setOlderState("idle"); }} aria-label="Refresh"><RefreshCw size={14} /></button>
           </div>
 
           <div className="gp-desks">
@@ -247,10 +341,13 @@ export default function GroupRoom({
       {view === "attendance" && (
         <>
           <div className="gp-card gp-bar gp-pad">
-            <button type="button" className="gp-icon" onClick={() => setDate(shiftDay(date, -1))} aria-label="Previous day"><ChevronLeft size={16} /></button>
-            <input type="date" className="gp-input gp-date" value={date} max={today} onChange={e => e.target.value && setDate(e.target.value)} aria-label="Attendance date" />
-            <button type="button" className="gp-icon" onClick={() => setDate(shiftDay(date, 1))} disabled={date >= today} aria-label="Next day"><ChevronRight size={16} /></button>
+            <button type="button" className="gp-icon" onClick={() => pickDate(shiftDay(date, -1))} aria-label="Previous day"><ChevronLeft size={16} /></button>
+            <input type="date" className="gp-input gp-date" value={date} max={today} onChange={e => e.target.value && pickDate(e.target.value)} aria-label="Attendance date" />
+            <button type="button" className="gp-icon" onClick={() => pickDate(shiftDay(date, 1))} disabled={date >= today} aria-label="Next day"><ChevronRight size={16} /></button>
           </div>
+          {historyLoading ? (
+            <div className="gp-card gp-blank" role="status" aria-label="Loading study history"><Loader2 size={20} className="gp-spin" /></div>
+          ) : (<>
           <div className="gp-stats">
             <div className="gp-card gp-stat"><p>Present</p><strong className="gp-green">{present}</strong></div>
             <div className="gp-card gp-stat"><p>Not studied</p><strong>{members.length - present}</strong></div>
@@ -267,6 +364,7 @@ export default function GroupRoom({
             ))}
             {!members.length && <p className="gp-blank">No group members found.</p>}
           </div>
+          </>)}
           <p className="gp-hint">A member is present if they have recorded study time on the selected date.</p>
         </>
       )}
@@ -278,6 +376,9 @@ export default function GroupRoom({
               <button key={id} type="button" className={range === id ? "is-active" : ""} aria-pressed={range === id} onClick={() => setRange(id)}>{label}</button>
             ))}
           </div>
+          {historyLoading ? (
+            <div className="gp-card gp-blank" role="status" aria-label="Loading study history"><Loader2 size={20} className="gp-spin" /></div>
+          ) : (
           <div className="gp-stack">
             {rankings.map((row, index) => (
               <div key={row.user_id} className={`gp-card gp-rank ${row.user_id === userId ? "is-me" : ""}`}>
@@ -293,6 +394,7 @@ export default function GroupRoom({
             ))}
             {!rankings.length && <p className="gp-card gp-blank">No rankings yet.</p>}
           </div>
+          )}
         </>
       )}
 
@@ -335,15 +437,17 @@ export default function GroupRoom({
               Study goal: {group.goal_hours ?? 2} hours/day · Created {new Date(group.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
             </p>
           </div>
-          <div className="gp-card gp-rows">
-            {members.map(member => (
-              <div key={member.user_id} className="gp-row">
-                <Avatar name={member.username} />
-                <p className="gp-grow gp-name">{nameOf(member)}</p>
-                <span className={`gp-status ${member.role === "owner" ? "is-owner" : ""}`}>{member.role === "owner" ? "Leader" : "Member"}</span>
-              </div>
-            ))}
-          </div>
+          {members.length > 0 && (
+            <div className="gp-card gp-rows">
+              {members.map(member => (
+                <div key={member.user_id} className="gp-row">
+                  <Avatar name={member.username} />
+                  <p className="gp-grow gp-name">{nameOf(member)}</p>
+                  <span className={`gp-status ${member.role === "owner" ? "is-owner" : ""}`}>{member.role === "owner" ? "Leader" : "Member"}</span>
+                </div>
+              ))}
+            </div>
+          )}
           {isMember && (
             <div className="gp-actions">
               {isOwner
