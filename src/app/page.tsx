@@ -1,5 +1,6 @@
 "use client";
 
+// import SnowFall from "@/components/snow/SnowFall";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Timer, CheckSquare, CalendarDays, Users, Plus, Play, Pause,
@@ -2976,6 +2977,7 @@ export default function Home() {
         .tapasya-theme[data-theme="dark"] .rounded-xl[class~="bg-[#171717]"]:hover {
           border-color:rgba(255,118,40,0.45) !important;
         }`}</style>
+        {/* <SnowFall showToggle /> */}
     </main>
   );
 }
