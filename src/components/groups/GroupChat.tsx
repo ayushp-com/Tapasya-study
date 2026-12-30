@@ -6,6 +6,7 @@ import {
   ArrowDown, Copy, CornerUpLeft, Loader2, Pencil, Pin, PinOff, RefreshCw, Send, Smile, Trash2, X,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { usePolling } from "@/lib/usePolling";
 import { Avatar, localDay, type Member } from "./shared";
 import {
   QUICK_REACTIONS, STICKERS, STICKER_PREFIX, dayLabel, getSticker, groupReactions, mergeLatest,
@@ -264,21 +265,17 @@ function GroupChat({ groupId, userId, isOwner, active, members, studyingKey, pin
         }
       });
 
-    // Safety net only: realtime does the real work
-    const poll = window.setInterval(() => {
-      if (document.visibilityState === "visible") syncLatest();
-    }, 30000);
-    const onFocus = () => syncLatest();
-    window.addEventListener("focus", onFocus);
-
     return () => {
-      window.clearInterval(poll);
-      window.removeEventListener("focus", onFocus);
       subscribedRef.current = false;
       channelRef.current = null;
       supabase.removeChannel(channel);
     };
   }, [groupId, userId, syncLatest, resolveNames, ensureSnippets]);
+
+  // Safety net only: realtime does the real work, and a reconnect already catches up.
+  // Checked every 90 seconds, only while the chat tab is open, the browser tab is visible and
+  // the person is active. Coming back to the window checks once right away.
+  usePolling(() => { if (activeRef.current) void syncLatest(); }, 90_000, { immediate: false, minGapMs: 15_000 });
 
   useEffect(() => {
     if (pinnedId) ensureSnippets([pinnedId]);

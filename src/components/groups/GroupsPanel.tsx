@@ -5,6 +5,7 @@ import {
   Search, Plus, Users, Lock, Globe, Link2, X, Loader2, RefreshCw, Crown, Target,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { usePolling } from "@/lib/usePolling";
 import GroupRoom from "./GroupRoom";
 import { CATEGORIES, tint, type Group, type Member } from "./shared";
 import "./groups.css";
@@ -136,72 +137,92 @@ export default function GroupsPanel() {
 
   const userIdRef = useRef("");
   const loadSeq = useRef(0);
-  const lastLoadAt = useRef(0);
 
   const loadGroups = useCallback(async (showLoader = true) => {
     // Only the newest load is allowed to update the screen
     const seq = ++loadSeq.current;
-    lastLoadAt.current = Date.now();
     if (showLoader) setLoading(true);
 
     try {
       // The user id never changes, so ask the auth server only once
       let uid = userIdRef.current;
       if (!uid) {
-        const { data: authData, error: authError } = await supabase.auth.getUser();
+        const { data: authData, error: authError } = await supabase.auth.getSession();
         if (authError) throw authError;
-        if (!authData.user) {
+        if (!authData.session?.user) {
           setLoadError("Please sign in to use Groups.");
           return;
         }
-        uid = authData.user.id;
+        uid = authData.session.user.id;
         userIdRef.current = uid;
         setUserId(uid);
       }
 
-      // One call returns every group with a correct member count.
-      // Private groups hide their description, and the invite code only reaches members.
-      const { data: rows, error: groupError } = await supabase.rpc("list_groups");
-      if (groupError) throw groupError;
-
-      const list: GroupInfo[] = ((rows ?? []) as GroupRow[]).map(row => ({
-        ...row,
-        goal_hours: row.goal_hours == null ? null : Number(row.goal_hours),
-        member_count: Number(row.member_count) || 0,
-      }));
-
-      // Member names are only needed (and only allowed) for the groups you are in
-      const mine = list.filter(group => group.is_member).map(group => group.id);
+      // One call returns every group with a correct member count, and the member names of the
+      // groups you are in. Private groups hide their description, and the invite code and member
+      // names only reach members.
+      let list: GroupInfo[];
       const grouped: Record<string, Member[]> = {};
 
-      if (mine.length) {
-        const { data: memberData, error: memberError } = await supabase
-          .from("group_members")
-          .select("group_id, user_id, role")
-          .in("group_id", mine);
-        if (memberError) throw memberError;
+      const { data: combined, error: combinedError } = await supabase.rpc("list_groups_with_members");
 
-        const memberRows = memberData ?? [];
-        const userIds = [...new Set(memberRows.map((m: { user_id: string }) => m.user_id))];
-        const names: Record<string, string> = {};
-
-        if (userIds.length) {
-          const { data: profileRows, error: profilesError } = await supabase
-            .from("profiles")
-            .select("id, username")
-            .in("id", userIds);
-          if (profilesError) throw profilesError;
-
-          for (const p of profileRows ?? []) names[p.id] = p.username ?? "student";
+      if (!combinedError) {
+        const rows = (combined ?? []) as (GroupRow & { members?: Member[] })[];
+        list = rows.map(({ members: _members, ...row }) => ({
+          ...row,
+          goal_hours: row.goal_hours == null ? null : Number(row.goal_hours),
+          member_count: Number(row.member_count) || 0,
+        }));
+        for (const row of rows) {
+          if (row.is_member && row.members?.length) grouped[row.id] = row.members;
         }
+      } else if (
+        combinedError.code === "PGRST202" ||
+        combinedError.code === "42883" ||
+        /could not find the function/i.test(combinedError.message ?? "")
+      ) {
+        // The combined function is not in the database yet: use the older three-request way
+        const { data: rows, error: groupError } = await supabase.rpc("list_groups");
+        if (groupError) throw groupError;
 
-        for (const member of memberRows) {
-          (grouped[member.group_id] ??= []).push({
-            user_id: member.user_id,
-            role: member.role,
-            username: names[member.user_id] ?? "student",
-          });
+        list = ((rows ?? []) as GroupRow[]).map(row => ({
+          ...row,
+          goal_hours: row.goal_hours == null ? null : Number(row.goal_hours),
+          member_count: Number(row.member_count) || 0,
+        }));
+
+        const mine = list.filter(group => group.is_member).map(group => group.id);
+        if (mine.length) {
+          const { data: memberData, error: memberError } = await supabase
+            .from("group_members")
+            .select("group_id, user_id, role")
+            .in("group_id", mine);
+          if (memberError) throw memberError;
+
+          const memberRows = memberData ?? [];
+          const userIds = [...new Set(memberRows.map((m: { user_id: string }) => m.user_id))];
+          const names: Record<string, string> = {};
+
+          if (userIds.length) {
+            const { data: profileRows, error: profilesError } = await supabase
+              .from("profiles")
+              .select("id, username")
+              .in("id", userIds);
+            if (profilesError) throw profilesError;
+
+            for (const p of profileRows ?? []) names[p.id] = p.username ?? "student";
+          }
+
+          for (const member of memberRows) {
+            (grouped[member.group_id] ??= []).push({
+              user_id: member.user_id,
+              role: member.role,
+              username: names[member.user_id] ?? "student",
+            });
+          }
         }
+      } else {
+        throw combinedError;
       }
 
       if (seq !== loadSeq.current) return; // a newer load already started
@@ -217,26 +238,12 @@ export default function GroupsPanel() {
   }, []);
 
   useEffect(() => {
-    loadGroups();
-
-    // Refresh the list every 30 seconds, but only while this tab is visible (saves requests).
-    // Coming back to the tab refreshes right away. "focus" and "visibilitychange" often fire
-    // together, so a refresh within 3 seconds of the last one is skipped.
-    const refresh = () => {
-      if (document.visibilityState !== "visible") return;
-      if (Date.now() - lastLoadAt.current < 3000) return;
-      loadGroups(false);
-    };
-    const timer = window.setInterval(refresh, 30000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
+    void loadGroups();
   }, [loadGroups]);
+
+  // Refresh every minute while this tab is visible and the person is active. Coming back
+  // to the tab refreshes right away (not more than once every 10 seconds).
+  usePolling(() => loadGroups(false), 60_000, { immediate: false });
 
   // Success messages disappear on their own
   useEffect(() => {

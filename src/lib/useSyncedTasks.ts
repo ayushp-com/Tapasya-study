@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { usePolling } from "@/lib/usePolling";
 
 export type SyncedTask = {
   id: number;
@@ -174,28 +175,20 @@ export function useSyncedTasks() {
 
     void start();
 
-    // Retry failed saves and pick up changes made on other devices.
-    // The timed refresh is skipped while the tab is hidden; coming back to the tab refreshes right away.
+    // Retry failed saves as soon as the connection is back.
+    // (The regular refresh and the refresh on coming back to the tab are done by usePolling below.)
     const refresh = () => void sync();
-    const timed = () => {
-      if (document.visibilityState === "visible") void sync();
-    };
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void sync();
-    };
-    const timer = window.setInterval(timed, 120000);
-    window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
-    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       active = false;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
-      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [sync]);
+
+  // Pick up changes made on other devices: every 5 minutes while the tab is visible and the person
+  // is active, and right away when they come back to the tab (not more than once every 20 seconds).
+  usePolling(() => void sync(), 300_000, { immediate: false, idleMs: 600_000, minGapMs: 20_000 });
 
   const setTasks = useCallback(
     (update: (current: SyncedTask[]) => SyncedTask[]) => {

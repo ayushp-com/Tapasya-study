@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, Users, Globe, ChevronDown, Loader2, Pause } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { HEARTBEAT_STALE_MS } from "@/lib/sessionTime";
+import { usePolling } from "@/lib/usePolling";
 
 type PresenceStudent = {
   userId: string;
@@ -23,8 +24,8 @@ type LiveRow = {
   last_heartbeat_at: string | null;
 };
 
-// How often the room refreshes while the tab is visible. The timer sends a
-// heartbeat every 30 s, so checking faster would never show anything new.
+// How often the room refreshes while the tab is visible and the person is active.
+// The timer sends a heartbeat every 60 s, so checking faster would never show anything new.
 const LIVE_POLL_MS = 60_000;
 
 type StudyGroup = { id: string; name: string };
@@ -112,9 +113,10 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
     let alive = true;
     (async () => {
       try {
-        const { data: authData, error: authError } = await supabase.auth.getUser();
+        // Only the id is needed here, so read the saved session instead of asking the auth server
+        const { data: authData, error: authError } = await supabase.auth.getSession();
         if (authError) throw authError;
-        const user = authData.user;
+        const user = authData.session?.user;
         if (!user || !alive) {
           if (alive) setLoading(false);
           return;
@@ -135,41 +137,39 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
   }, [loadMyGroups]);
 
   // 2) Who is studying right now? Read it from the database (no realtime channel).
+  //    The request address never changes, so the browser can reuse its permission check
+  //    (a changing "since" value in the address made it ask again every time).
   //    Only people with a running timer and a fresh heartbeat are listed.
+  const aliveRef = useRef(true);
   useEffect(() => {
-    if (!currentUserId) return;
-    let alive = true;
-
-    const load = async () => {
-      const since = new Date(Date.now() - HEARTBEAT_STALE_MS).toISOString();
-      const { data, error } = await supabase
-        .from("global_study_sessions")
-        .select("user_id, username, subject_name, started_at, last_heartbeat_at")
-        .is("ended_at", null)
-        .gte("last_heartbeat_at", since)
-        .order("started_at", { ascending: true })
-        .limit(300);
-      if (!alive) return;
-      if (error) console.error("Could not load who is studying:", error);
-      else setLiveRows((data ?? []) as LiveRow[]);
-      setLoading(false);
-    };
-
-    void load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load();
-    }, LIVE_POLL_MS);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-
+    aliveRef.current = true;
     return () => {
-      alive = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      aliveRef.current = false;
     };
-  }, [currentUserId]);
+  }, []);
+
+  const loadLive = useCallback(async () => {
+    const { data, error } = await supabase
+      .from("global_study_sessions")
+      .select("user_id, username, subject_name, started_at, last_heartbeat_at")
+      .is("ended_at", null)
+      .order("started_at", { ascending: true })
+      .limit(300);
+    if (!aliveRef.current) return;
+    if (error) {
+      console.error("Could not load who is studying:", error);
+    } else {
+      const cutoff = Date.now() - HEARTBEAT_STALE_MS;
+      const fresh = ((data ?? []) as LiveRow[]).filter(
+        row => row.last_heartbeat_at && new Date(row.last_heartbeat_at).getTime() >= cutoff,
+      );
+      setLiveRows(fresh);
+    }
+    setLoading(false);
+  }, []);
+
+  // Pauses while the tab is hidden or nobody has touched the page for 5 minutes
+  usePolling(loadLive, LIVE_POLL_MS, { enabled: Boolean(currentUserId), idleMs: 300_000 });
 
   // Everyone studying + me (my own row comes from props, so it updates instantly).
   const students = useMemo<PresenceStudent[]>(() => {
@@ -198,10 +198,18 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
     return [...byUser.values()].sort((a, b) => Number(b.studying) - Number(a.studying) || a.username.localeCompare(b.username));
   }, [liveRows, currentUserId, myUsername, activeSubjectName, studyStartedAt]);
 
+  // The running clocks only need to move while the tab is visible
   useEffect(() => {
-    setClockNow(Date.now());
-    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const tick = () => {
+      if (document.visibilityState === "visible") setClockNow(Date.now());
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, []);
 
   const visibleStudents = useMemo(() => {
@@ -272,7 +280,7 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
           })}
         </div>
       )}
-      <p className="mt-6 border-t border-[#202020] pt-3 text-[9px] text-[#5f5f5f]">Students with a running timer appear in orange. The list refreshes every 30 seconds.</p>
+      <p className="mt-6 border-t border-[#202020] pt-3 text-[9px] text-[#5f5f5f]">Students with a running timer appear in orange. The list refreshes about once a minute.</p>
       </div>
     </section>
   );

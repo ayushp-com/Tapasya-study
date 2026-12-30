@@ -7,6 +7,7 @@ import {
   Settings, Share2, Trash2, UserPlus,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { usePolling } from "@/lib/usePolling";
 import {
   Avatar, StudyLamp, dayStart, formatStudyTime, isLive, localDay, secondsBetween, shiftDay, tint,
   type Group, type Member, type StudySession,
@@ -126,24 +127,14 @@ export default function GroupRoom({
     }
   }, [memberKey, fetchSessions]);
 
+  // Load when the group or its member list changes
   useEffect(() => {
-    loadRecent();
-
-    // No realtime listener: it fired on every member's heartbeat. Poll instead,
-    // and only while this tab is visible.
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") loadRecent();
-    }, 30000);
-    const onVisible = () => {
-      if (document.visibilityState === "visible") loadRecent();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    void loadRecent();
   }, [group.id, memberKey, loadRecent]);
+
+  // No realtime listener: it fired on every member's heartbeat. Poll once a minute instead,
+  // only while this tab is visible and the person is active.
+  usePolling(loadRecent, 60_000, { immediate: false });
 
   // A different member list means the old history no longer matches
   useEffect(() => {
