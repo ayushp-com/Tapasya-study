@@ -896,7 +896,8 @@ export default function Home() {
     let cancelled = false;
 
     const loadProfile = async () => {
-      const { data, error } = await supabase.auth.getUser();
+      const { data: sessionData, error } = await supabase.auth.getSession();
+const data = { user: sessionData.session?.user ?? null };
       if (error || !data.user || cancelled) return;
 
       const user = data.user;
@@ -1421,7 +1422,8 @@ export default function Home() {
     if (!authReady) return;
     let cancelled = false;
     const recordTabVisit = async () => {
-      const { data } = await supabase.auth.getUser();
+      const { data: sessionData } = await supabase.auth.getSession();
+      const data = { user: sessionData.session?.user ?? null };
       if (cancelled || !data.user) return;
       const key = `tapasya-app-activity:${data.user.id}`;
       try {
@@ -1446,7 +1448,8 @@ export default function Home() {
     const loadPersonalAnalytics = async () => {
       setAnalyticsLoading(true);
       setAnalyticsError("");
-      const { data: authData, error: authError } = await supabase.auth.getUser();
+      const { data: sessionData, error: authError } = await supabase.auth.getSession();
+const authData = { user: sessionData.session?.user ?? null };
       if (authError || !authData.user) {
         if (!cancelled) {
           setAnalyticsError("Could not verify your account. Please refresh and try again.");
