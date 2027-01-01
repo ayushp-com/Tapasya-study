@@ -3,6 +3,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronUp, MoreVertical, Pause, Pencil, Play, Plus, Share2, Trash2, X } from "lucide-react";
 import "./timer.css";
+import "./focus.css";
 
 export type TimerSubject = { id: number; name: string; color: string; targetHours: number };
 
@@ -26,6 +27,8 @@ type Props<T extends TimerSubject> = {
   onSetDailyGoal?: (hours: number | null) => void;
   /** Shown under the focus card while the timer is running */
   children?: ReactNode;
+  /** Focus mode: shown beside the focus card (slides in) while the timer is running. Replaces children. */
+  aside?: ReactNode;
 };
 
 const clock = (total: number) =>
@@ -78,7 +81,7 @@ function Dial({ percent, live, children }: { percent: number; live?: boolean; ch
 
 export default function TimerView<T extends TimerSubject>({
   todayLabel, subjects, activeId, startedAt, now, totalSeconds, secondsFor,
-  onToggle, onPause, onAdd, onEdit, onMove, onDelete, onShare, dailyGoalHours, onSetDailyGoal, children,
+  onToggle, onPause, onAdd, onEdit, onMove, onDelete, onShare, dailyGoalHours, onSetDailyGoal, children, aside,
 }: Props<T>) {
   const [menuId, setMenuId] = useState<number | null>(null);
   const [editingGoal, setEditingGoal] = useState(false);
@@ -105,8 +108,7 @@ export default function TimerView<T extends TimerSubject>({
     const goal = (subject?.targetHours ?? 0) * 3600;
     const session = startedAt && now ? Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 1000)) : 0;
 
-    return (
-      <div className="tm">
+    const focusCard = (
         <div className="tm-card tm-focus" style={tint(subject?.color ?? "#ff7628")}>
           <p className="tm-pill"><i /> Focusing on {subject?.name ?? "Study session"}</p>
           <Dial percent={percentOf(done, goal)} live>
@@ -120,6 +122,20 @@ export default function TimerView<T extends TimerSubject>({
           </div>
           <button type="button" className="tm-primary tm-big" onClick={onPause}><Pause size={16} fill="currentColor" /> Pause</button>
         </div>
+    );
+
+    if (aside) {
+      return (
+        <div className="tm tm-split" style={tint(subject?.color ?? "#ff7628")}>
+          <div className="tm-split-main">{focusCard}</div>
+          <aside className="tm-split-aside"><div className="tm-split-inner">{aside}</div></aside>
+        </div>
+      );
+    }
+
+    return (
+      <div className="tm">
+        {focusCard}
         {children}
       </div>
     );

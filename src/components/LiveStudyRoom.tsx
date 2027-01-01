@@ -53,7 +53,7 @@ function Lamp({ active }: { active: boolean }) {
   );
 }
 
-export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPause }: { activeSubjectName: string | null; studyStartedAt: string | null; onPause: () => void }) {
+export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPause, compact = false }: { activeSubjectName: string | null; studyStartedAt: string | null; onPause: () => void; compact?: boolean }) {
   const [liveRows, setLiveRows] = useState<LiveRow[]>([]);
   const [myUsername, setMyUsername] = useState("student");
   const [myGroups, setMyGroups] = useState<StudyGroup[]>([]);
@@ -221,9 +221,9 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
   const studyingCount = visibleStudents.filter(student => student.studying).length;
 
   return (
-    <section className="w-full bg-[#111111] px-3 pb-4 pt-1 sm:px-4">
+    <section className={compact ? "w-full px-3 pb-3 pt-3" : "w-full bg-[#111111] px-3 pb-4 pt-1 sm:px-4"}>
       <div className="mx-auto w-full max-w-none">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#242424] pb-4">
+      <div className={`flex flex-wrap items-center justify-between gap-3 border-b ${compact ? "border-white/[0.06] pb-3" : "border-[#242424] pb-4"}`}>
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-[14px] font-semibold text-[#e5e5e5]">{view === "global" ? "Everyone on Tapasya" : "My study groups"}</h2>
@@ -241,12 +241,12 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
               <ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#888888]" />
             </div>
           )}
-          <button onClick={() => setView(current => current === "global" ? "groups" : "global")} title={view === "global" ? "Show my groups" : "Show everyone"} className="flex h-9 w-9 items-center justify-center rounded-md border border-[#333333] bg-[#1b1b1b] text-[#aaaaaa] transition hover:border-[#FF7628] hover:text-[#FF7628]">
+          {!compact && <button onClick={() => setView(current => current === "global" ? "groups" : "global")} title={view === "global" ? "Show my groups" : "Show everyone"} className="flex h-9 w-9 items-center justify-center rounded-md border border-[#333333] bg-[#1b1b1b] text-[#aaaaaa] transition hover:border-[#FF7628] hover:text-[#FF7628]">
             <ArrowLeftRight size={15} />
-          </button>
-          <button onClick={onPause} title="Pause study timer" className="flex h-9 items-center gap-2 rounded-md bg-[#FF7628] px-3 text-[10px] font-semibold text-black transition hover:bg-[#ff8b4a]">
+          </button>}
+          {!compact && <button onClick={onPause} title="Pause study timer" className="flex h-9 items-center gap-2 rounded-md bg-[#FF7628] px-3 text-[10px] font-semibold text-black transition hover:bg-[#ff8b4a]">
             <Pause size={13} fill="currentColor" /> Pause
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -265,12 +265,12 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
           <p className="mt-1 text-[10px] text-[#777777]">Start your timer and invite your friends.</p>
         </div>
       ) : (
-        <div className="mt-4 grid grid-cols-3 gap-x-2 gap-y-5 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9">
+        <div className={compact ? "mt-4 flex max-h-[320px] flex-wrap justify-center gap-2.5 overflow-y-auto" : "mt-4 grid grid-cols-3 gap-x-2 gap-y-5 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9"}>
           {visibleStudents.map(student => {
             const elapsed = student.studying && student.studyStartedAt ? Math.max(0, Math.floor((clockNow - new Date(student.studyStartedAt).getTime()) / 1000)) : 0;
             const mine = student.userId === currentUserId;
             return (
-              <div key={student.userId} className={`flex min-w-0 flex-col items-center rounded-lg px-1 py-2 text-center ${mine ? "border border-[#4a3325] bg-[#1c1713]" : "border border-transparent"}`}>
+              <div key={student.userId} className={`flex min-w-0 flex-col items-center rounded-lg px-1 py-2 text-center ${compact ? "w-[96px] !rounded-xl" : ""} ${mine ? "border border-[#4a3325] bg-[#1c1713]" : "border border-transparent"}`}>
                 <Lamp active={student.studying} />
                 <p className={`mt-1 max-w-full truncate text-[10px] font-semibold ${student.studying ? "text-[#FF7628]" : "text-[#777777]"}`}>@{student.username}{mine ? " · You" : ""}</p>
                 <p className={`mt-0.5 font-mono text-[9px] tabular-nums ${student.studying ? "text-[#FF7628]" : "text-[#666666]"}`}>{student.studying ? formatDuration(elapsed) : "Online"}</p>
@@ -280,7 +280,7 @@ export default function LiveStudyRoom({ activeSubjectName, studyStartedAt, onPau
           })}
         </div>
       )}
-      <p className="mt-6 border-t border-[#202020] pt-3 text-[9px] text-[#5f5f5f]">Students with a running timer appear in orange. The list refreshes about once a minute.</p>
+      {!compact && <p className="mt-6 border-t border-[#202020] pt-3 text-[9px] text-[#5f5f5f]">Students with a running timer appear in orange. The list refreshes about once a minute.</p>}
       </div>
     </section>
   );

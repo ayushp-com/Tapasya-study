@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import GroupsPanel from "@/components/groups/GroupsPanel";
 import LiveStudyRoom from "@/components/LiveStudyRoom";
+import FocusTodos from "@/components/timer/FocusTodos";
 import CommunityPanel from "@/components/community/CommunityPanel";
 import { createClient } from "@/lib/supabase/client";
 import TodoPlanner from "@/components/planner/TodoPlanner";
@@ -734,6 +735,20 @@ export default function Home() {
   const [calendarModal, setCalendarModal] = useState(false);
 
   const [selectedTab, setSelectedTab] = useState("Timer");
+    // Focus mode: while the timer runs, show only Timer, with live room + today's tasks beside it
+  const [focusMode, setFocusMode] = useState(true);
+  const focusLocked = focusMode && activeSubject !== null;
+  useEffect(() => {
+    try { if (localStorage.getItem("tapasya-focus-mode") === "off") setFocusMode(false); } catch {}
+  }, []);
+  const toggleFocusMode = () => setFocusMode(on => {
+    const next = !on;
+    try { localStorage.setItem("tapasya-focus-mode", next ? "on" : "off"); } catch {}
+    return next;
+  });
+  useEffect(() => {
+    if (focusLocked && selectedTab !== "Timer") setSelectedTab("Timer");
+  }, [focusLocked, selectedTab]);
   const [menuId, setMenuId] = useState<number | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
@@ -2176,7 +2191,7 @@ const authData = { user: sessionData.session?.user ?? null };
               { name: "Calendar", icon: CalendarDays },
               { name: "Groups", icon: Users },
               { name: "World", icon: Globe2 },
-            ].map(({ name, icon: Icon }) => {
+            ].filter(tab => !focusLocked || tab.name === "Timer").map(({ name, icon: Icon }) => {
               const active = selectedTab === name;
               return (
                 <button
@@ -2204,8 +2219,9 @@ const authData = { user: sessionData.session?.user ?? null };
               </button>
               {headerMenuOpen && (
                 <div onClick={event => event.stopPropagation()} className="absolute right-0 top-11 z-50 w-[230px] overflow-hidden rounded-xl border border-[#353535] bg-[#1c1c1c] p-2 shadow-[0_16px_50px_rgba(0,0,0,0.55)]">
-                  <button type="button" onClick={() => { setSelectedTab("Community"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><MessageSquare size={16} className="text-[#FF7628]"/>Community</button>
-                  <button type="button" onClick={() => { setSelectedTab("Analysis"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><BarChart3 size={16} className="text-[#FF7628]"/>Analysis</button>
+                  <button type="button" onClick={toggleFocusMode} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><Timer size={16} className="text-[#FF7628]"/>Focus mode: {focusMode ? "On" : "Off"}</button>
+                  <button type="button" disabled={focusLocked} title={focusLocked ? "Pause the timer to open this" : undefined} onClick={() => { setSelectedTab("Community"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><MessageSquare size={16} className="text-[#FF7628]"/>Community</button>
+                  <button type="button" disabled={focusLocked} title={focusLocked ? "Pause the timer to open this" : undefined} onClick={() => { setSelectedTab("Analysis"); setHeaderMenuOpen(false); }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[#d0d0d0] hover:bg-[#292929]"><BarChart3 size={16} className="text-[#FF7628]"/>Analysis</button>
                 </div>
               )}
             </div>
@@ -2380,12 +2396,27 @@ const authData = { user: sessionData.session?.user ?? null };
           onShare={() => { setShareOpen(true); changeShareTheme(shareTheme); }}
           dailyGoalHours={dailyGoalHours}
           onSetDailyGoal={saveDailyGoal}
+          aside={focusMode ? (
+            <>
+              <div className="tm-aside-card">
+                <LiveStudyRoom
+                  compact
+                  activeSubjectName={subjects.find(subject => subject.id === activeSubject)?.name ?? null}
+                  studyStartedAt={activeSessionStartedAt}
+                  onPause={stopActiveStudySession}
+                />
+              </div>
+              <FocusTodos tasks={tasks} todayKey={todayKey} onToggle={toggleTask} onAdd={() => openAddTask("", todayKey)} />
+            </>
+          ) : undefined}
         >
-          <LiveStudyRoom
-            activeSubjectName={subjects.find(subject => subject.id === activeSubject)?.name ?? null}
-            studyStartedAt={activeSessionStartedAt}
-            onPause={stopActiveStudySession}
-          />
+          {!focusMode && (
+            <LiveStudyRoom
+              activeSubjectName={subjects.find(subject => subject.id === activeSubject)?.name ?? null}
+              studyStartedAt={activeSessionStartedAt}
+              onPause={stopActiveStudySession}
+            />
+          )}
         </TimerView>
       )}
 
