@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { Clock3, Crown, Flame, Search, Users } from "lucide-react";
 import "./world.css";
 import { browserZone, isSessionLive, sessionEndMs, timeInZone, zonedDayBounds } from "@/lib/sessionTime";
@@ -40,6 +40,16 @@ type Student = {
 const clock = (total: number) =>
   `${Math.floor(total / 3600)}:${String(Math.floor((total % 3600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 
+// "7m 40s" or "1h 05m", easier to read than 0:07:40 in a sentence
+const human = (total: number) => {
+  const t = Math.max(0, Math.round(total));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  if (h) return `${h}h ${String(m).padStart(2, "0")}m`;
+  if (m) return `${m}m ${String(t % 60).padStart(2, "0")}s`;
+  return `${t}s`;
+};
+
 // Live = open row with a fresh heartbeat (ghost sessions are not live)
 const isLive = isSessionLive;
 
@@ -77,8 +87,19 @@ function rank(sessions: WorldSession[], rangeFor: (userId: string) => Range, now
   return [...students.values()].sort((a, b) => b.seconds - a.seconds);
 }
 
+// Every student gets their own stable colour, so avatars are easy to tell apart
+const hueOf = (name: string) => {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) % 360;
+  return hash;
+};
+
 const Avatar = ({ student }: { student: Student }) => (
-  <span className={`wp-avatar ${student.live ? "is-live" : ""}`} aria-hidden="true">
+  <span
+    className={`wp-avatar ${student.live ? "is-live" : ""}`}
+    style={{ "--hue": hueOf(student.username) } as CSSProperties}
+    aria-hidden="true"
+  >
     {student.username.charAt(0).toUpperCase()}
   </span>
 );
@@ -135,9 +156,9 @@ export default function WorldView({ sessions, loading, error, now, myUsername, t
       </div>
 
       <div className="wp-stats">
-        <div className="wp-card wp-stat"><Flame size={18} /><p>Studying now</p><strong>{liveNow.length}</strong></div>
-        <div className="wp-card wp-stat"><Clock3 size={18} /><p>Study time today</p><strong>{clock(totalToday)}</strong></div>
-        <div className="wp-card wp-stat"><Users size={18} /><p>Students today</p><strong>{today.length}</strong></div>
+        <div className="wp-card wp-stat"><span className="wp-stat-icon"><Flame size={17} /></span><p>Studying now</p><strong>{liveNow.length}</strong></div>
+        <div className="wp-card wp-stat"><span className="wp-stat-icon"><Clock3 size={17} /></span><p>Study time today</p><strong>{clock(totalToday)}</strong></div>
+        <div className="wp-card wp-stat"><span className="wp-stat-icon"><Users size={17} /></span><p>Students today</p><strong>{today.length}</strong></div>
       </div>
 
       {error ? (
@@ -175,10 +196,34 @@ export default function WorldView({ sessions, loading, error, now, myUsername, t
           )}
 
           {me && !query && (
-            <p className="wp-card wp-mine">
-              Your rank {period}: <b>#{myIndex + 1}</b> of {students.length}
-              {myIndex > 0 && <span> · {clock(students[myIndex - 1].seconds - me.seconds)} behind @{students[myIndex - 1].username}</span>}
-            </p>
+            <div className={`wp-card wp-mine ${myIndex === 0 ? "is-leader" : ""}`}>
+              <div className="wp-mine-rank">
+                <b>#{myIndex + 1}</b>
+                <span>of {students.length}</span>
+              </div>
+              <div className="wp-mine-body">
+                {myIndex > 0 ? (
+                  <>
+                    <p className="wp-mine-title">
+                      <strong>{human(students[myIndex - 1].seconds - me.seconds)}</strong> more to pass @{students[myIndex - 1].username}
+                    </p>
+                    <div className="wp-mine-meter" aria-hidden="true">
+                      <i style={{ width: `${Math.min(100, (me.seconds / Math.max(1, students[myIndex - 1].seconds)) * 100)}%` }} />
+                    </div>
+                    <div className="wp-mine-scale">
+                      <span>You · {clock(me.seconds)}</span>
+                      <span>@{students[myIndex - 1].username} · {clock(students[myIndex - 1].seconds)}</span>
+                    </div>
+                  </>
+                ) : students.length > 1 ? (
+                  <p className="wp-mine-title">
+                    You&apos;re leading {period === "today" ? "today" : "yesterday"}, <strong>{human(me.seconds - students[1].seconds)}</strong> ahead of @{students[1].username}
+                  </p>
+                ) : (
+                  <p className="wp-mine-title">You&apos;re the only one on the board {period === "today" ? "today" : "yesterday"}</p>
+                )}
+              </div>
+            </div>
           )}
 
           <div className="wp-card wp-board">
@@ -187,8 +232,12 @@ export default function WorldView({ sessions, loading, error, now, myUsername, t
               <span>{students.length} {students.length === 1 ? "student" : "students"}</span>
             </div>
             {visible.map(({ student, place }) => (
-              <div key={student.id} className={`wp-row ${student.username === myUsername ? "is-me" : ""}`}>
-                <span className="wp-place">{place}</span>
+              <div
+                key={student.id}
+                className={`wp-row ${student.username === myUsername ? "is-me" : ""}`}
+                style={{ "--i": Math.min(place, 12) } as CSSProperties}
+              >
+                <span className={`wp-place ${place <= 3 && student.seconds > 0 ? `is-top is-top-${place}` : ""}`}>{place}</span>
                 <Avatar student={student} />
                 <div className="wp-info">
                   <p className="wp-name">@{student.username}{student.username === myUsername ? " · You" : ""}</p>
