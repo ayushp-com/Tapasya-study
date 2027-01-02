@@ -1,9 +1,9 @@
 // Shared rules for how long a study session counts and whether it is still live.
-// A timer sends a heartbeat every 30 s. If the last heartbeat is older than
+// A timer sends a heartbeat every 3 minutes. If the last heartbeat is older than
 // HEARTBEAT_STALE_MS the session is treated as ended (a "ghost"), and it only
 // counts up to the last heartbeat (+ a small grace), never up to "now".
 
-export const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
+export const HEARTBEAT_STALE_MS = 8 * 60 * 1000; // must match the server (cleanup job + heartbeat function)
 export const HEARTBEAT_GRACE_MS = 30 * 1000;
 // Old rows without any heartbeat (legacy) are trusted for at most a day.
 export const LEGACY_STALE_MS = 24 * 60 * 60 * 1000;

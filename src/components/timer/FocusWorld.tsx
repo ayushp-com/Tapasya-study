@@ -22,6 +22,9 @@ type Props = {
   /** user_id -> IANA time zone from their profile */
   timezones?: Record<string, string>;
   myTimezone?: string;
+  /** The timer running in THIS tab: shown straight away from the local clock, no waiting for the next refresh. */
+  myStartedAt?: string | null;
+  mySubject?: string;
 };
 
 type Student = { id: string; username: string; seconds: number; live: boolean; latest: number; subject: string };
@@ -80,7 +83,7 @@ function Lamp({ active }: { active: boolean }) {
 }
 
 /** "Everyone on Tapasya" for focus mode: everyone studying now and everyone who studied today (World data, no extra requests). */
-export default function FocusWorld({ sessions, loading, error, now, myUsername, timezones = {}, myTimezone = "" }: Props) {
+export default function FocusWorld({ sessions, loading, error, now, myUsername, timezones = {}, myTimezone = "", myStartedAt = null, mySubject = "" }: Props) {
   const students = useMemo(() => {
     if (!now) return [];
     const viewerZone = myTimezone || browserZone();
@@ -91,9 +94,25 @@ export default function FocusWorld({ sessions, loading, error, now, myUsername, 
       if (start === undefined) { start = zonedDayBounds(now, zone).start; cache.set(zone, start); }
       return start;
     };
-    return rankToday(sessions, now, fromFor)
+    const myStart = myStartedAt ? new Date(myStartedAt).getTime() : 0;
+    // my running session is counted from the local clock below, so leave the server copy of it out
+    const others = myStart
+      ? sessions.filter(s => !(s.username === myUsername && Math.abs(new Date(s.started_at).getTime() - myStart) <= 1000))
+      : sessions;
+    const list = rankToday(others, now, fromFor);
+    if (myStart && myUsername) {
+      const dayStart = zonedDayBounds(now, viewerZone).start;
+      const extra = Math.max(0, Math.floor((now - Math.max(myStart, dayStart)) / 1000));
+      const me = list.find(s => s.username === myUsername);
+      if (me) {
+        me.seconds += extra; me.live = true; me.subject = mySubject || me.subject;
+      } else {
+        list.push({ id: "me", username: myUsername, seconds: extra, live: true, latest: myStart, subject: mySubject || "Study session" });
+      }
+    }
+    return list
       .sort((a, b) => Number(b.live) - Number(a.live) || b.seconds - a.seconds || a.username.localeCompare(b.username));
-  }, [sessions, now, timezones, myTimezone]);
+  }, [sessions, now, timezones, myTimezone, myStartedAt, mySubject, myUsername]);
 
   if (!now) return null;
 

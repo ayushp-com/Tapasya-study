@@ -1274,7 +1274,7 @@ const data = { user: sessionData.session?.user ?? null };
   //  - "reopened"  the cleanup job closed it by mistake after a short silence: it is open again
   //  - "replaced"  another tab or device started a newer session: this timer stops
   //  - "none"      the session is closed on the server (stopped elsewhere, or a long silence): this timer stops
-  // A heartbeat is sent every 30 s, and straight away when the tab becomes visible / the network is back.
+  // A heartbeat is sent every 3 minutes, and straight away when the tab becomes visible / the network is back.
   // A hung request never blocks the next heartbeats.
   useEffect(() => {
     if (!authReady || activeSubject === null || !activeSessionStartedAt) return;
@@ -1325,9 +1325,9 @@ const data = { user: sessionData.session?.user ?? null };
       }
     };
 
-    // Send one immediately, then every 30 seconds.
+    // Send one immediately, then every 3 minutes.
     void sendHeartbeat();
-    const interval = window.setInterval(() => { void sendHeartbeat(); }, 60_000);
+    const interval = window.setInterval(() => { void sendHeartbeat(); }, 180_000);
     const handleWake = () => { if (document.visibilityState === "visible") void sendHeartbeat(); };
     const handleOnline = () => { void sendHeartbeat(); };
 
@@ -2425,6 +2425,8 @@ const authData = { user: sessionData.session?.user ?? null };
                   myUsername={profileUsername}
                   timezones={worldTimezones}
                   myTimezone={myTimezone}
+                  myStartedAt={activeSubject !== null ? activeSessionStartedAt : null}
+                  mySubject={subjects.find(s => s.id === activeSubject)?.name ?? ""}
                 />
               </div>
               <FocusTodos tasks={tasks} todayKey={todayKey} onToggle={toggleTask} onAdd={() => openAddTask("", todayKey)} />
