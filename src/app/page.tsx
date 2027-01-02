@@ -12,6 +12,7 @@ import {
 import GroupsPanel from "@/components/groups/GroupsPanel";
 import LiveStudyRoom from "@/components/LiveStudyRoom";
 import FocusTodos from "@/components/timer/FocusTodos";
+import FocusWorld from "@/components/timer/FocusWorld";
 import CommunityPanel from "@/components/community/CommunityPanel";
 import { createClient } from "@/lib/supabase/client";
 import TodoPlanner from "@/components/planner/TodoPlanner";
@@ -1671,7 +1672,7 @@ const authData = { user: sessionData.session?.user ?? null };
 
   // Load worldwide live activity and today's study sessions.
   useEffect(() => {
-    if (!authReady || selectedTab !== "World") return;
+    if (!authReady || (selectedTab !== "World" && !focusLocked)) return;
 
     let cancelled = false;
     let firstLoad = true;
@@ -1786,8 +1787,24 @@ const authData = { user: sessionData.session?.user ?? null };
     void loadWorldSessions();
     // No realtime subscription here: with many students every heartbeat would be pushed to
     // every open World tab. A 30 s refresh (paused while the tab is hidden) is plenty.
+    const panelOnly = selectedTab !== "World"; // the focus-mode side panel, not the World tab
+    let lastActive = Date.now();
+    let tick = 0;
+    const touch = () => {
+      const wasIdle = Date.now() - lastActive > 5 * 60_000;
+      lastActive = Date.now();
+      if (panelOnly && wasIdle && !document.hidden) void loadWorldSessions();
+    };
+    const activityEvents = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "scroll"];
+    if (panelOnly) activityEvents.forEach(name => window.addEventListener(name, touch, { passive: true }));
+
     const refresh = window.setInterval(() => {
-      if (!document.hidden) void loadWorldSessions();
+      if (document.hidden) return;
+      if (panelOnly) {
+        tick += 1;
+        if (tick % 3 !== 0 || Date.now() - lastActive > 5 * 60_000) return;
+      }
+      void loadWorldSessions();
     }, 60000);
     const onVisible = () => { if (!document.hidden) void loadWorldSessions(); };
     document.addEventListener("visibilitychange", onVisible);
@@ -1796,8 +1813,9 @@ const authData = { user: sessionData.session?.user ?? null };
       cancelled = true;
       window.clearInterval(refresh);
       document.removeEventListener("visibilitychange", onVisible);
+      activityEvents.forEach(name => window.removeEventListener(name, touch));
     };
-  }, [selectedTab, authReady]);
+  }, [selectedTab, authReady, focusLocked]);
 
   // Study timer
   // Browsers slow timers down in background tabs (to once a minute after a few minutes, or not at all
@@ -2399,11 +2417,14 @@ const authData = { user: sessionData.session?.user ?? null };
           aside={focusMode ? (
             <>
               <div className="tm-aside-card">
-                <LiveStudyRoom
-                  compact
-                  activeSubjectName={subjects.find(subject => subject.id === activeSubject)?.name ?? null}
-                  studyStartedAt={activeSessionStartedAt}
-                  onPause={stopActiveStudySession}
+                <FocusWorld
+                  sessions={worldSessions}
+                  loading={worldLoading}
+                  error={worldError}
+                  now={dailyNow}
+                  myUsername={profileUsername}
+                  timezones={worldTimezones}
+                  myTimezone={myTimezone}
                 />
               </div>
               <FocusTodos tasks={tasks} todayKey={todayKey} onToggle={toggleTask} onAdd={() => openAddTask("", todayKey)} />

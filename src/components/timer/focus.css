@@ -132,3 +132,38 @@
 @media (prefers-reduced-motion: reduce) {
   .tm.tm-split, .tm-split-inner > * { animation: none; }
 }
+
+/* ---- Everyone on Tapasya (focus mode, World data) ---- */
+.tm-world { padding: 16px 16px 14px; }
+.tm-world-head h2 {
+  display: flex; align-items: center; gap: 10px; margin: 0;
+  font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: #ececec;
+}
+.tm-world-head p { margin: 3px 0 0; font-size: 11px; color: #8a8a8a; }
+.tm-world-live {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px;
+  background: rgba(66, 214, 107, 0.12); color: #69d78a; font-size: 9px; font-weight: 600; letter-spacing: 0.04em;
+}
+.tm-world-live i { width: 6px; height: 6px; border-radius: 50%; background: #42d66b; }
+
+.tm-world-grid {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+  margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.06);
+  max-height: 330px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #333 transparent;
+}
+.tm-world-tile {
+  width: 104px; min-width: 0; padding: 8px 4px 9px; display: flex; flex-direction: column; align-items: center; text-align: center;
+  border: 1px solid transparent; border-radius: 16px; background: rgba(255, 255, 255, 0.025);
+  transition: background 0.2s, border-color 0.2s;
+}
+.tm-world-tile:hover { background: rgba(255, 255, 255, 0.05); }
+.tm-world-tile.is-live { background: rgba(255, 118, 40, 0.06); }
+.tm-world-tile.is-me { border-color: rgba(255, 118, 40, 0.35); background: rgba(255, 118, 40, 0.09); }
+.tm-world-name { margin: 4px 0 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; color: #777; }
+.tm-world-tile.is-live .tm-world-name { color: #ff7628; }
+.tm-world-time { margin: 2px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; font-variant-numeric: tabular-nums; color: #888; }
+.tm-world-tile.is-live .tm-world-time { color: #ff7628; }
+.tm-world-sub { margin: 2px 0 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; color: #6f6f6f; }
+.tm-world-tile.is-live .tm-world-sub { color: #9a9a9a; }
+.tm-world-note { margin: 18px 0 6px; text-align: center; font-size: 12px; color: #7d7d7d; }
+.tm-world-more { margin: 10px 0 0; text-align: center; font-size: 10px; color: #6f6f6f; }
